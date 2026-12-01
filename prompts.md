@@ -144,3 +144,10 @@
 
 - Changed: Verified the spec update was already committed as `359cd08`; added this confirmation request to the prompt log.
 - Worked: Yes; the requested spec changes are committed.
+
+## Request 22
+
+> Add a parameter sweep feature to the Features section of spec.md: the user picks a range of exit widths, the app runs the simulation for each, and plots evacuation time against exit width in an embedded matplotlib plot with the navigation toolbar. Only edit spec.md. Don't build anything.
+
+- Changed: Added a Parameter sweep subsection to `spec.md` describing selected-exit width ranges, fixed conditions across runs, evacuation-time plotting, and the Matplotlib navigation toolbar. No app code was built.
+- Worked: Yes; the requested feature is specified.

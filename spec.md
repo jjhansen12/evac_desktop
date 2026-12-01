@@ -281,6 +281,18 @@ blank until they have been measured.
 - Validate the complete file before applying any of its contents so a failed
   open cannot leave the app in a partially loaded state.
 
+### Parameter sweep
+- Let the user select an exit and choose a minimum width, maximum width, and
+  step for an exit-width sweep. Use valid widths from 3 to 20 ft in 1-ft steps.
+- Run one simulation for each width in the selected range, keeping the floor
+  plan, initial crowd placement, other exit widths, and simulation settings
+  fixed so the sweep isolates the selected exit width.
+- Plot total evacuation time against the selected exit width in an embedded
+  Matplotlib plot, with exit width in feet on the x-axis and evacuation time
+  in seconds on the y-axis.
+- Include the Matplotlib navigation toolbar so the user can pan, zoom, and
+  reset the plot view.
+
 ### Slower walkers
 - Add a Slower walkers slider to the Simulation Inputs card, with a range of
   0 to 100 percent, 1-percentage-point steps, and a default of 0%.
