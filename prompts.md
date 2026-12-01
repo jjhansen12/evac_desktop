@@ -67,3 +67,10 @@
 
 - Changed: Prepared a code-structure recommendation only; no source code or tests were added.
 - Worked: Yes; the recommendation explains how to run validation cases without creating a Tk root.
+
+## Request 11
+
+> commit these changes
+
+- Changed: Verified the `spec.md` update was already committed as `b4a2c20`; no additional spec changes were needed.
+- Worked: Yes; the requested changes are committed.
