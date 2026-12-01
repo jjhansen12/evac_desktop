@@ -10,7 +10,7 @@ import time
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from matplotlib.figure import Figure
 
 from simulation import (
@@ -25,6 +25,7 @@ from simulation import (
     calculate_cell_from_canvas_coordinates,
     calculate_cell_types_from_plan,
     calculate_chart_view,
+    calculate_exit_width_sweep_values,
     calculate_formatted_duration,
     calculate_next_cell_type,
     calculate_number_validation_error,
@@ -37,6 +38,7 @@ from simulation import (
     initialize_simulation_state,
     recalculate_routes_after_exit_change,
     run_simulation,
+    run_exit_width_sweep,
     validate_simulation_parameters,
     validate_room_plan,
     validate_simulation_setup,
@@ -66,12 +68,14 @@ class EvacuationApp:
         self.has_plan_edits = False
         self.is_paused = False
         self.is_comparing = False
+        self.is_sweeping = False
         self.blocked_exit_ids: set[str] = set()
         self.simulation_state: SimulationState | None = None
         self.simulation_parameters: SimulationParameters | None = None
         self.step_callback_id: str | None = None
         self.animation_callback_id: str | None = None
         self.comparison_poll_id: str | None = None
+        self.sweep_poll_id: str | None = None
         self.animation_from_positions: dict[int, tuple[float, float]] = {}
         self.animation_to_positions: dict[int, tuple[float, float]] = {}
         self.animation_started_at = 0.0
@@ -79,6 +83,7 @@ class EvacuationApp:
         self.paused_animation_fraction = 0.0
         self.agent_dot_items: dict[int, int] = {}
         self.compare_worker_messages: Queue[tuple[str, object]] = Queue()
+        self.sweep_worker_messages: Queue[tuple[str, object]] = Queue()
         self.last_result: SimulationResult | None = None
         self.exit_width_vars: dict[str, tk.StringVar] = {}
         self.exit_width_error_vars: dict[str, tk.StringVar] = {}
@@ -110,6 +115,11 @@ class EvacuationApp:
         self.seed_var = tk.StringVar(value="—")
         self.walker_average_var = tk.StringVar(value="Normal: — · Slower: —")
         self.walker_count_var = tk.StringVar(value="Slower walkers: 0% at 1.00×")
+        self.sweep_exit_var = tk.StringVar(value="")
+        self.sweep_min_var = tk.StringVar(value="3")
+        self.sweep_max_var = tk.StringVar(value="20")
+        self.sweep_step_var = tk.StringVar(value="1")
+        self.sweep_status_var = tk.StringVar(value="")
 
         self._build_file_menu()
         self._build_window()
@@ -332,6 +342,7 @@ class EvacuationApp:
         )
 
         plot_frame = ttk.LabelFrame(work_area, text="People remaining", padding=4)
+        self.plot_frame = plot_frame
         plot_frame.grid(row=5, column=0, sticky="ew", pady=(8, 0))
         self.figure = Figure(figsize=(7.2, 2.0), dpi=90, tight_layout=True)
         self.chart_axes = self.figure.add_subplot(111)
@@ -341,6 +352,11 @@ class EvacuationApp:
         self.chart_line, = self.chart_axes.plot([], [], color="#3157d5", linewidth=2)
         self.chart_canvas = FigureCanvasTkAgg(self.figure, master=plot_frame)
         self.chart_canvas.get_tk_widget().pack(fill="x", expand=True)
+        self.chart_toolbar = NavigationToolbar2Tk(
+            self.chart_canvas, plot_frame, pack_toolbar=False
+        )
+        self.chart_toolbar.update()
+        self.chart_toolbar.pack(fill="x")
 
         comparison_frame = ttk.LabelFrame(work_area, text="Exit comparison", padding=5)
         comparison_frame.grid(row=6, column=0, sticky="ew", pady=(8, 0))
@@ -367,6 +383,48 @@ class EvacuationApp:
             self.comparison_table.heading(column, text=title)
             self.comparison_table.column(column, width=78, minwidth=58, stretch=True, anchor="center")
         self.comparison_table.pack(fill="x", expand=True)
+
+        sweep_frame = ttk.LabelFrame(controls, text="Exit-width sweep", padding=8)
+        sweep_frame.grid(row=11, column=0, sticky="ew", pady=(8, 0))
+        sweep_frame.columnconfigure(1, weight=1)
+        ttk.Label(sweep_frame, text="Exit").grid(row=0, column=0, sticky="w")
+        self.sweep_exit_menu = ttk.Combobox(
+            sweep_frame, textvariable=self.sweep_exit_var, state="readonly", width=12
+        )
+        self.sweep_exit_menu.grid(row=0, column=1, columnspan=3, sticky="ew", padx=(4, 0))
+        self.sweep_exit_menu.bind("<<ComboboxSelected>>", self._on_sweep_input_event)
+        ttk.Label(sweep_frame, text="Min / max / step (ft)").grid(
+            row=1, column=0, sticky="w", pady=(5, 0)
+        )
+        sweep_fields = (
+            (self.sweep_min_var, 3, 20),
+            (self.sweep_max_var, 3, 20),
+            (self.sweep_step_var, 1, 17),
+        )
+        for column, (variable, minimum, maximum) in enumerate(sweep_fields, start=1):
+            spinbox = ttk.Spinbox(
+                sweep_frame,
+                textvariable=variable,
+                from_=minimum,
+                to=maximum,
+                increment=1,
+                width=5,
+            )
+            spinbox.grid(row=1, column=column, sticky="ew", padx=(4, 0), pady=(5, 0))
+            spinbox.bind("<KeyRelease>", self._on_sweep_input_event)
+            spinbox.bind("<FocusOut>", self._on_sweep_input_event)
+            self.input_widgets.append(spinbox)
+        ttk.Label(
+            sweep_frame,
+            textvariable=self.sweep_status_var,
+            foreground="#c84a42",
+            wraplength=280,
+        ).grid(row=2, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.sweep_button = ttk.Button(
+            sweep_frame, text="Run sweep", command=self._start_parameter_sweep,
+            state="disabled",
+        )
+        self.sweep_button.grid(row=3, column=0, columnspan=4, sticky="ew", pady=(6, 0))
 
     def _add_scale_control(
         self,
@@ -529,6 +587,7 @@ class EvacuationApp:
             ROOM_HEIGHT_FT,
             self.cell_types,
         )
+        self._sync_sweep_exit_menu(geometry_plan)
         signature = tuple((exit.exit_id, exit.cells) for exit in geometry_plan.exits)
         if signature == self.exit_group_signature:
             return
@@ -595,6 +654,14 @@ class EvacuationApp:
             spinbox.bind("<<Decrement>>", self._on_input_event)
             self.exit_width_widgets[exit_id] = (spinbox, error_label)
             self.input_widgets.append(spinbox)
+
+    def _sync_sweep_exit_menu(self, geometry_plan) -> None:
+        """Keep the sweep selector aligned with the plan's current exits."""
+
+        exit_ids = tuple(exit_segment.exit_id for exit_segment in geometry_plan.exits)
+        self.sweep_exit_menu.configure(values=exit_ids)
+        if self.sweep_exit_var.get() not in exit_ids:
+            self.sweep_exit_var.set(exit_ids[0] if exit_ids else "")
 
     def _build_room_plan(self):
         """Convert the edited cell grid and valid exit widths into a room plan."""
@@ -698,6 +765,15 @@ class EvacuationApp:
             if parameters is not None and self.blocked_exit_ids
             else ["No exits selected for comparison."]
         )
+        try:
+            calculate_exit_width_sweep_values(
+                self.sweep_min_var.get(),
+                self.sweep_max_var.get(),
+                self.sweep_step_var.get(),
+            )
+            sweep_input_error = ""
+        except ValueError as error:
+            sweep_input_error = str(error)
         error = (
             parameter_errors[0] if parameter_errors
             else plan_errors[0] if plan_errors
@@ -708,14 +784,33 @@ class EvacuationApp:
         self.plan = plan
         self._draw_crowd_preview()
         self._draw_exit_labels()
-        self.compare_button.configure(
+        if not self.is_sweeping:
+            self.sweep_status_var.set(sweep_input_error)
+        self.sweep_button.configure(
             state=(
                 "normal"
-                if not self.is_running and self.blocked_exit_ids and not comparison_errors
+                if not self.is_running
+                and not self.is_comparing
+                and not self.is_sweeping
+                and not error
+                and not sweep_input_error
+                and self.sweep_exit_var.get() in {segment.exit_id for segment in plan.exits}
+                and self.sweep_exit_var.get() not in self.blocked_exit_ids
                 else "disabled"
             )
         )
-        if self.is_running:
+        self.compare_button.configure(
+            state=(
+                "normal"
+                if not self.is_running
+                and not self.is_comparing
+                and not self.is_sweeping
+                and self.blocked_exit_ids
+                and not comparison_errors
+                else "disabled"
+            )
+        )
+        if self.is_running or self.is_comparing or self.is_sweeping:
             self.start_button.configure(state="disabled")
         elif error:
             self.plan_status_var.set(error)
@@ -732,10 +827,148 @@ class EvacuationApp:
 
         return "region" if self.crowd_placement_var.get() == "Random in drawn region" else "whole"
 
+    def _on_sweep_input_event(self, _event: object = None) -> None:
+        """Validate the editable sweep range and refresh its button state."""
+
+        if self.is_running or self.is_comparing or self.is_sweeping:
+            return
+        try:
+            calculate_exit_width_sweep_values(
+                self.sweep_min_var.get(), self.sweep_max_var.get(), self.sweep_step_var.get()
+            )
+            self.sweep_status_var.set("")
+        except ValueError as error:
+            self.sweep_status_var.set(str(error))
+        self._schedule_plan_refresh()
+
+    def _start_parameter_sweep(self) -> None:
+        """Start independent width runs on one shared seeded crowd placement."""
+
+        if self.is_running or self.is_comparing or self.is_sweeping:
+            return
+        parameters, errors = self._read_parameters()
+        if errors or parameters is None:
+            self.sweep_status_var.set(errors[0] if errors else "Simulation settings are invalid.")
+            return
+        exit_id = self.sweep_exit_var.get()
+        try:
+            widths = calculate_exit_width_sweep_values(
+                self.sweep_min_var.get(), self.sweep_max_var.get(), self.sweep_step_var.get()
+            )
+            if exit_id in self.blocked_exit_ids:
+                raise ValueError("Unblock the selected exit before sweeping its width.")
+            plan = self._build_room_plan()
+            placement_mode = self._selected_placement_mode()
+            placement, seed = calculate_random_placement(
+                plan, parameters.crowd_size, placement_mode=placement_mode
+            )
+            start_errors = validate_simulation_start(
+                plan, parameters, placement, placement_mode
+            )
+            if start_errors:
+                raise ValueError(start_errors[0])
+        except ValueError as error:
+            self.sweep_status_var.set(str(error))
+            return
+
+        self.plan = plan
+        self.is_sweeping = True
+        self.sweep_button.configure(state="disabled")
+        self.sweep_status_var.set(f"Running {len(widths)} widths with seed {seed}…")
+        self.run_status_var.set("Running exit-width sweep…")
+        self._set_interaction_enabled(False)
+        worker = threading.Thread(
+            target=self._parameter_sweep_worker,
+            args=(plan, parameters, exit_id, widths, seed, placement_mode, placement),
+            name="exit-width-sweep",
+            daemon=True,
+        )
+        worker.start()
+        self._poll_sweep_messages()
+
+    def _parameter_sweep_worker(
+        self,
+        plan,
+        parameters: SimulationParameters,
+        exit_id: str,
+        widths: tuple[float, ...],
+        seed: int,
+        placement_mode: str,
+        placement: tuple[Cell, ...],
+    ) -> None:
+        try:
+            results = run_exit_width_sweep(
+                plan,
+                parameters,
+                exit_id,
+                widths[0],
+                widths[-1],
+                widths[1] - widths[0] if len(widths) > 1 else 1,
+                seed,
+                placement_mode,
+                placement,
+            )
+            self.sweep_worker_messages.put(("result", (exit_id, seed, results)))
+        except Exception as error:
+            self.sweep_worker_messages.put(("error", str(error)))
+
+    def _poll_sweep_messages(self) -> None:
+        try:
+            message_type, payload = self.sweep_worker_messages.get_nowait()
+        except Empty:
+            self.sweep_poll_id = self.root.after(60, self._poll_sweep_messages)
+            return
+        self.sweep_poll_id = None
+        self.is_sweeping = False
+        if message_type == "result":
+            exit_id, seed, results = payload
+            self._show_sweep_results(exit_id, seed, results)
+        else:
+            self.sweep_status_var.set(f"Sweep failed: {payload}")
+            self.run_status_var.set("Exit-width sweep failed")
+        self._set_interaction_enabled(True)
+        self._schedule_plan_refresh()
+
+    def _show_sweep_results(self, exit_id: str, seed: int, results) -> None:
+        """Plot completed sweep times and summarize any incomplete runs."""
+
+        comparison_line = getattr(self, "comparison_chart_line", None)
+        if comparison_line is not None:
+            comparison_line.remove()
+            self.comparison_chart_line = None
+        widths = [width for width, _result in results]
+        times = [
+            result.total_time_seconds if result.total_time_seconds is not None else math.nan
+            for _width, result in results
+        ]
+        self.chart_line.set_color("#7a3e9d")
+        self.chart_line.set_marker("o")
+        self.chart_line.set_data(widths, times)
+        self.chart_axes.set_xlabel("Exit width (ft)")
+        self.chart_axes.set_ylabel("Total evacuation time (seconds)")
+        self.plot_frame.configure(text=f"Evacuation time vs. {exit_id}")
+        self.chart_axes.relim()
+        self.chart_axes.set_autoscalex_on(True)
+        self.chart_axes.set_autoscaley_on(True)
+        self.chart_axes.autoscale_view()
+        self.chart_canvas.draw_idle()
+        complete_count = sum(result.status == "complete" for _width, result in results)
+        self.run_status_var.set(
+            f"Sweep complete · {complete_count}/{len(results)} simulations completed"
+        )
+        incomplete_widths = [
+            f"{width:g} ft" for width, result in results if result.status != "complete"
+        ]
+        if incomplete_widths:
+            summary = "No evacuation time for incomplete widths: " + ", ".join(incomplete_widths)
+        else:
+            summary = f"Sweep complete for {exit_id} · seed {seed}"
+        self.sweep_status_var.set(summary)
+
     def _on_input_event(self, _event: object = None) -> None:
         """Invalidate stale results and recheck input/placement readiness."""
 
-        if self.is_running:
+        if self.is_running or self.is_comparing or self.is_sweeping:
             return
         self.preview_placement = ()
         self._clear_run_results()
@@ -746,7 +979,7 @@ class EvacuationApp:
     def _set_active_tool(self, selected_tool: str) -> None:
         """Select an editor tool and update its pressed appearance."""
 
-        if self.is_running:
+        if self.is_running or self.is_comparing or self.is_sweeping:
             return
         self.active_tool = selected_tool
         for tool, button in self.tool_buttons.items():
@@ -861,7 +1094,7 @@ class EvacuationApp:
     def _on_canvas_press(self, event: tk.Event) -> None:
         """Apply the selected drawing tool to the clicked cell."""
 
-        if self.is_running:
+        if self.is_running or self.is_comparing or self.is_sweeping:
             return
         self.last_drawn_cell = None
         self._apply_tool_at_canvas_position(event.x, event.y)
@@ -869,7 +1102,7 @@ class EvacuationApp:
     def _on_canvas_motion(self, event: tk.Event) -> None:
         """Continue a drawing stroke as the pointer crosses grid cells."""
 
-        if self.is_running:
+        if self.is_running or self.is_comparing or self.is_sweeping:
             return
         self._apply_tool_at_canvas_position(event.x, event.y)
 
@@ -927,19 +1160,24 @@ class EvacuationApp:
             f"{self.slower_fraction_var.get()}×"
         )
         self.chart_line.set_data([], [])
+        self.chart_line.set_color("#3157d5")
+        self.chart_line.set_marker("")
         comparison_line = getattr(self, "comparison_chart_line", None)
         if comparison_line is not None:
             comparison_line.remove()
             self.comparison_chart_line = None
         self.chart_axes.set_xlim(0, 230)
         self.chart_axes.set_ylim(0, max(1, self.crowd_size_var.get()))
+        self.chart_axes.set_xlabel("Simulation time (seconds)")
+        self.chart_axes.set_ylabel("People")
+        self.plot_frame.configure(text="People remaining")
         self.chart_canvas.draw_idle()
         self.comparison_table.delete(*self.comparison_table.get_children())
 
     def _start_run(self) -> None:
         """Create a fresh placement and start fixed-step simulation in Tk's event loop."""
 
-        if self.is_running:
+        if self.is_running or self.is_comparing or self.is_sweeping:
             return
 
         parameters, errors = self._read_parameters()
@@ -991,11 +1229,17 @@ class EvacuationApp:
         for widget in self.input_widgets:
             widget.configure(state="normal" if enabled else "disabled")
         self.placement_menu.configure(state="readonly" if enabled else "disabled")
+        self.sweep_exit_menu.configure(state="readonly" if enabled else "disabled")
         for button in self.tool_buttons.values():
             button.configure(state="normal" if enabled else "disabled")
         self.start_button.configure(state="normal" if enabled else "disabled")
-        self.reset_button.configure(state="disabled" if self.is_comparing else "normal")
+        self.reset_button.configure(
+            state="disabled" if self.is_comparing or self.is_sweeping else "normal"
+        )
         self.load_button.configure(state="normal" if enabled else "disabled")
+        self.sweep_button.configure(state="normal" if enabled else "disabled")
+        if not enabled:
+            self.compare_button.configure(state="disabled")
 
     def _schedule_simulation_step(self) -> None:
         if self.is_running and not self.is_paused:
@@ -1179,6 +1423,8 @@ class EvacuationApp:
     ) -> None:
         primary_times = [sample[0] for sample in samples]
         primary_remaining = [sample[1] for sample in samples]
+        self.chart_line.set_color("#3157d5")
+        self.chart_line.set_marker("")
         self.chart_line.set_data(primary_times, primary_remaining)
         comparison_line = getattr(self, "comparison_chart_line", None)
         if comparison_line is not None:
@@ -1193,10 +1439,13 @@ class EvacuationApp:
         x_max, y_max = calculate_chart_view(total_people, current_time)
         self.chart_axes.set_xlim(0, x_max)
         self.chart_axes.set_ylim(0, y_max)
+        self.chart_axes.set_xlabel("Simulation time (seconds)")
+        self.chart_axes.set_ylabel("People")
+        self.plot_frame.configure(text="People remaining")
         self.chart_canvas.draw_idle()
 
     def _toggle_blocked_exit(self, exit_id: str) -> None:
-        if self.is_comparing:
+        if self.is_comparing or self.is_sweeping:
             return
         exit_ids = {segment.exit_id for segment in self.plan.exits}
         if exit_id not in exit_ids:
@@ -1230,7 +1479,7 @@ class EvacuationApp:
             self._draw_cell(cell)
 
     def _start_comparison(self) -> None:
-        if self.is_running or not self.blocked_exit_ids:
+        if self.is_running or self.is_sweeping or self.is_comparing or not self.blocked_exit_ids:
             return
         parameters, errors = self._read_parameters()
         if errors or parameters is None:
@@ -1358,6 +1607,8 @@ class EvacuationApp:
     def _reset_results(self) -> None:
         """Stop the active run and clear output without changing the plan."""
 
+        if self.is_comparing or self.is_sweeping:
+            return
         self._cancel_simulation_step_callback()
         self._cancel_animation_callback()
         self.is_running = False
@@ -1376,7 +1627,7 @@ class EvacuationApp:
     def _load_example(self) -> None:
         """Reload the built-in example and default simulation inputs."""
 
-        if self.is_running:
+        if self.is_running or self.is_comparing or self.is_sweeping:
             return
         if self.has_plan_edits and not messagebox.askyesno(
             "Load example plan",
@@ -1411,7 +1662,7 @@ class EvacuationApp:
     def _save_project(self) -> None:
         """Save the current floor plan and validated input settings as JSON."""
 
-        if self.is_running or self.is_comparing:
+        if self.is_running or self.is_comparing or self.is_sweeping:
             messagebox.showerror(
                 "Cannot save project",
                 "Stop or finish the current operation before saving.",
@@ -1468,7 +1719,7 @@ class EvacuationApp:
     def _open_project(self) -> None:
         """Open a project only after its entire JSON document validates."""
 
-        if self.is_running or self.is_comparing:
+        if self.is_running or self.is_comparing or self.is_sweeping:
             messagebox.showerror(
                 "Cannot open project",
                 "Stop or finish the current operation before opening a project.",
@@ -1548,6 +1799,9 @@ class EvacuationApp:
         if self.comparison_poll_id is not None:
             self.root.after_cancel(self.comparison_poll_id)
             self.comparison_poll_id = None
+        if self.sweep_poll_id is not None:
+            self.root.after_cancel(self.sweep_poll_id)
+            self.sweep_poll_id = None
         if self.plan_refresh_callback_id is not None:
             self.root.after_cancel(self.plan_refresh_callback_id)
             self.plan_refresh_callback_id = None

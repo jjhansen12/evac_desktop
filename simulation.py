@@ -7,7 +7,7 @@ simulation functions can be used by a desktop UI or a headless validation run.
 from __future__ import annotations
 
 from collections import Counter, deque
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import math
 import random
 from typing import Iterable
@@ -1047,6 +1047,85 @@ def run_simulation(
         if state.status != "running":
             break
     return calculate_simulation_result(state, seed_used)
+
+
+def calculate_exit_width_sweep_values(
+    minimum_width: object,
+    maximum_width: object,
+    width_step: object,
+) -> tuple[float, ...]:
+    """Validate and expand an inclusive exit-width sweep range."""
+
+    for value, label in (
+        (minimum_width, "Minimum exit width"),
+        (maximum_width, "Maximum exit width"),
+    ):
+        error = calculate_number_validation_error(value, 3, 20, 1, label)
+        if error:
+            raise ValueError(error)
+    step_error = calculate_number_validation_error(width_step, 1, 17, 1, "Exit-width step")
+    if step_error:
+        raise ValueError(step_error)
+
+    minimum = int(float(minimum_width))
+    maximum = int(float(maximum_width))
+    step = int(float(width_step))
+    if minimum > maximum:
+        raise ValueError("Minimum exit width cannot exceed maximum exit width.")
+    if (maximum - minimum) % step:
+        raise ValueError("The selected step must land exactly on the maximum width.")
+    return tuple(float(width) for width in range(minimum, maximum + 1, step))
+
+
+def run_exit_width_sweep(
+    plan: RoomPlan,
+    parameters: SimulationParameters,
+    exit_id: str,
+    minimum_width: object,
+    maximum_width: object,
+    width_step: object,
+    seed: int | None = None,
+    placement_mode: str = "whole",
+    initial_placement: Iterable[Cell] | None = None,
+) -> tuple[tuple[float, SimulationResult], ...]:
+    """Run each selected exit width with identical crowd placement and settings."""
+
+    widths = calculate_exit_width_sweep_values(minimum_width, maximum_width, width_step)
+    if exit_id not in {segment.exit_id for segment in plan.exits}:
+        raise ValueError("Select an exit that exists in the current floor plan.")
+    if exit_id in parameters.blocked_exit_ids:
+        raise ValueError("Unblock the selected exit before sweeping its width.")
+
+    if initial_placement is None:
+        placement, seed_used = calculate_random_placement(
+            plan, parameters.crowd_size, seed, placement_mode
+        )
+    else:
+        placement = tuple(initial_placement)
+        seed_used = 0 if seed is None else seed
+
+    exit_widths = dict(parameters.exit_widths_ft)
+    for segment in plan.exits:
+        exit_widths.setdefault(segment.exit_id, segment.width_ft)
+
+    results: list[tuple[float, SimulationResult]] = []
+    for width in widths:
+        current_widths = dict(exit_widths)
+        current_widths[exit_id] = width
+        width_parameters = replace(
+            parameters,
+            exit_width_ft=width,
+            exit_widths_ft=tuple(sorted(current_widths.items())),
+        )
+        result = run_simulation(
+            plan,
+            width_parameters,
+            seed_used,
+            placement_mode,
+            initial_placement=placement,
+        )
+        results.append((width, result))
+    return tuple(results)
 
 
 def calculate_formatted_duration(seconds: float | None) -> str:

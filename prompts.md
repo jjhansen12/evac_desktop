@@ -165,3 +165,10 @@
 
 - Changed: Added a File menu with JSON Save and Open commands. Added versioned project serialization for the floor plan, exit widths, placement mode, blocked exits, and simulation inputs. Open validates the full file before applying it and reports missing, unreadable, malformed, invalid, and unsupported files without changing current app state.
 - Worked: Syntax compilation and `git diff --check` passed. The GUI was not manually exercised.
+
+## Request 25
+
+> Add the parameter sweep feature described in spec.md. Only add this one feature. then commit
+
+- Changed: Added exit selection and min/max/step controls, named sweep-range and headless sweep functions using the same seeded crowd placement for every width, background execution, and evacuation-time plotting in the embedded Matplotlib chart with its navigation toolbar.
+- Worked: Python syntax compilation and `git diff --check` passed. The sweep was not manually run in the GUI.
