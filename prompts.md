@@ -46,3 +46,10 @@
 
 - Changed: Opened `prompts.md` and am showing its contents in the response.
 - Worked: Yes.
+
+## Request 8
+
+> why can i only see the first prompt in my window?
+
+- Changed: Verified the workspace copy of `prompts.md` contains all eight request headings and exact prompt lines.
+- Worked: Yes; the file on disk includes the full log.
