@@ -81,3 +81,10 @@
 
 - Changed: Read `spec.md` and prepared a four-stage implementation plan only; no source code was written.
 - Worked: Yes; each stage includes build scope and checks.
+
+## Request 13
+
+> Read spec.md and build stage 1 only. Use index.html as a reference for how the app should behave. Put all calculations in clearly named functions.
+
+- Changed: Added the headless simulation model/calculation functions in `simulation.py` and a minimal Tkinter run-summary window in `app.py`, using the HTML example geometry and defaults. No editor, live animation, or plot was added.
+- Worked: Stage 1 implementation is in place. Tests were not run.
