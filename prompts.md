@@ -53,3 +53,10 @@
 
 - Changed: Verified the workspace copy of `prompts.md` contains all eight request headings and exact prompt lines.
 - Worked: Yes; the file on disk includes the full log.
+
+## Request 9
+
+> oh ok perfect now i can see it, thanks. let's keep following the same process throughout. now the next part: Don't build anything. Tkinter can be slow when drawing many moving dots. What crowd sizes (100 to 2,000) is it realistic to animate smoothly, and what should the simulation do to keep up? Give me options.
+
+- Changed: Reviewed the prototype's simulation step, per-agent drawing, and density calculation; researched Tkinter event-loop guidance; prepared performance options only, with no app or spec changes.
+- Worked: Yes; performance ranges and implementation choices are provided, with hardware-dependent limits stated.
