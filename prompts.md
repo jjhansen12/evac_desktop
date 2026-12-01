@@ -158,3 +158,10 @@
 
 - Changed: Verified the parameter-sweep spec update was already committed as `55616d6`; added this confirmation request to the prompt log.
 - Worked: Yes; the requested spec changes are committed.
+
+## Request 24
+
+> Add the Save and Open feature described in spec.md. Only add this one feature. then commit this feature.
+
+- Changed: Added a File menu with JSON Save and Open commands. Added versioned project serialization for the floor plan, exit widths, placement mode, blocked exits, and simulation inputs. Open validates the full file before applying it and reports missing, unreadable, malformed, invalid, and unsupported files without changing current app state.
+- Worked: Syntax compilation and `git diff --check` passed. The GUI was not manually exercised.

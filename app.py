@@ -8,7 +8,7 @@ import math
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, ttk
+from tkinter import filedialog, messagebox, ttk
 
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
 from matplotlib.figure import Figure
@@ -42,6 +42,7 @@ from simulation import (
     validate_simulation_setup,
     validate_simulation_start,
 )
+from project_io import create_project_document, load_project_file, save_project_file
 
 
 class EvacuationApp:
@@ -55,6 +56,7 @@ class EvacuationApp:
         self.root.title("Stadium Evacuation Simulator")
         self.root.geometry("1300x1020")
         self.root.minsize(1180, 900)
+        self.current_project_path: str | None = None
         self.plan = create_example_plan()
         self.cell_types = calculate_cell_types_from_plan(self.plan)
         self.active_tool = "Wall"
@@ -109,11 +111,22 @@ class EvacuationApp:
         self.walker_average_var = tk.StringVar(value="Normal: — · Slower: —")
         self.walker_count_var = tk.StringVar(value="Slower walkers: 0% at 1.00×")
 
+        self._build_file_menu()
         self._build_window()
         self._sync_exit_width_controls()
         self._draw_canvas()
         self._refresh_plan_status()
         self.root.protocol("WM_DELETE_WINDOW", self._close_window)
+
+    def _build_file_menu(self) -> None:
+        """Create the project's Save and Open menu commands."""
+
+        menu_bar = tk.Menu(self.root)
+        file_menu = tk.Menu(menu_bar, tearoff=False)
+        file_menu.add_command(label="Save", command=self._save_project)
+        file_menu.add_command(label="Open…", command=self._open_project)
+        menu_bar.add_cascade(label="File", menu=file_menu)
+        self.root.configure(menu=menu_bar)
 
     def _build_window(self) -> None:
         """Create the input panel, editor canvas, and run summary."""
@@ -1391,7 +1404,141 @@ class EvacuationApp:
         self._clear_agent_dots()
         self._draw_canvas()
         self._clear_run_results()
+        self.current_project_path = None
+        self.root.title("Stadium Evacuation Simulator")
         self._schedule_plan_refresh()
+
+    def _save_project(self) -> None:
+        """Save the current floor plan and validated input settings as JSON."""
+
+        if self.is_running or self.is_comparing:
+            messagebox.showerror(
+                "Cannot save project",
+                "Stop or finish the current operation before saving.",
+                parent=self.root,
+            )
+            return
+
+        parameters, errors = self._read_parameters()
+        if errors or parameters is None:
+            detail = errors[0] if errors else "Simulation settings are invalid."
+            messagebox.showerror("Cannot save project", detail, parent=self.root)
+            return
+
+        settings = {
+            "crowd_size": parameters.crowd_size,
+            "walking_speed_ft_s": parameters.walking_speed_ft_s,
+            "door_flow_people_min_ft": parameters.door_flow_people_min_ft,
+            "exit_widths_ft": dict(parameters.exit_widths_ft),
+            "slower_walker_percentage": parameters.slower_walker_percentage,
+            "slower_speed_fraction": parameters.slower_speed_fraction,
+            "placement_mode": self._selected_placement_mode(),
+            "blocked_exit_ids": sorted(self.blocked_exit_ids),
+        }
+        try:
+            document = create_project_document(self.cell_types, settings)
+        except (TypeError, ValueError) as error:
+            messagebox.showerror("Cannot save project", str(error), parent=self.root)
+            return
+
+        destination = self.current_project_path
+        if destination is None:
+            destination = filedialog.asksaveasfilename(
+                parent=self.root,
+                title="Save evacuation project",
+                defaultextension=".json",
+                filetypes=(("JSON project", "*.json"), ("All files", "*")),
+            )
+        if not destination:
+            return
+        try:
+            save_project_file(destination, document)
+        except (OSError, TypeError, ValueError) as error:
+            messagebox.showerror(
+                "Cannot save project",
+                f"The project could not be saved:\n{error}",
+                parent=self.root,
+            )
+            return
+
+        self.current_project_path = destination
+        self.root.title(f"Stadium Evacuation Simulator — {destination.rsplit('/', 1)[-1]}")
+        self.plan_status_var.set("Project saved")
+
+    def _open_project(self) -> None:
+        """Open a project only after its entire JSON document validates."""
+
+        if self.is_running or self.is_comparing:
+            messagebox.showerror(
+                "Cannot open project",
+                "Stop or finish the current operation before opening a project.",
+                parent=self.root,
+            )
+            return
+        source = filedialog.askopenfilename(
+            parent=self.root,
+            title="Open evacuation project",
+            filetypes=(("JSON project", "*.json"), ("All files", "*")),
+        )
+        if not source:
+            return
+        try:
+            cell_types, settings = load_project_file(source)
+        except (OSError, TypeError, ValueError) as error:
+            messagebox.showerror(
+                "Cannot open project",
+                f"The selected file could not be opened. The current floor plan and settings were left unchanged.\n\n{error}",
+                parent=self.root,
+            )
+            return
+
+        self._apply_loaded_project(cell_types, settings, source)
+
+    def _apply_loaded_project(
+        self,
+        cell_types: dict[Cell, str],
+        settings: dict[str, object],
+        source: str,
+    ) -> None:
+        """Apply already validated project data to the editor as one operation."""
+
+        if self.plan_refresh_callback_id is not None:
+            self.root.after_cancel(self.plan_refresh_callback_id)
+            self.plan_refresh_callback_id = None
+
+        self._clear_agent_dots()
+        self.cell_types = cell_types
+        self.blocked_exit_ids = set(settings["blocked_exit_ids"])
+        self.exit_group_signature = None
+        self._sync_exit_width_controls()
+        for exit_id, width in settings["exit_widths_ft"].items():
+            self.exit_width_vars[exit_id].set(f"{width:g}")
+
+        self.crowd_size_var.set(settings["crowd_size"])
+        self.walking_speed_var.set(settings["walking_speed_ft_s"])
+        self.door_flow_var.set(f"{settings['door_flow_people_min_ft']:g}")
+        self.slower_percentage_var.set(settings["slower_walker_percentage"])
+        self.slower_fraction_var.set(f"{settings['slower_speed_fraction']:.2f}")
+        self.crowd_placement_var.set(
+            "Random in drawn region"
+            if settings["placement_mode"] == "region"
+            else "Random in whole room"
+        )
+        self.crowd_size_label_var.set(f"{settings['crowd_size']:,} people")
+        self.walking_speed_label_var.set(f"{settings['walking_speed_ft_s']:.1f} ft/s")
+        self.slower_percentage_label_var.set(f"{settings['slower_walker_percentage']}%")
+
+        self.plan = self._build_room_plan()
+        self.has_plan_edits = False
+        self.preview_placement = ()
+        self.simulation_state = None
+        self.simulation_parameters = None
+        self.last_result = None
+        self._clear_run_results()
+        self._draw_canvas()
+        self.current_project_path = source
+        self.root.title(f"Stadium Evacuation Simulator — {source.rsplit('/', 1)[-1]}")
+        self._refresh_plan_status()
 
     def _close_window(self) -> None:
         """Cancel pending UI polling and close the window."""
