@@ -1,23 +1,41 @@
-## Request: Check whether `prompts.md` was updated
+## Request 1
 
-- Asked: “did you add an entry to prompts.md?”
-- Changed: Added a log entry after noticing I had omitted the log during the prior request.
-- Worked: Yes; the entry was added and committed as `cadade5`.
+> Create an AGENTS.md at the top level of this project containing these two lines: "After each request, add an entry to prompts.md: what I asked, what you changed, and whether it worked." and "After each request, commit all changes with a clear message." Then commit. Don't build anything else.
 
-## Request: Desktop-port spec review
+- Changed: Created the top-level `AGENTS.md` with those two lines and committed it as `f66d161` (`Add project contribution instructions`).
+- Worked: Yes.
 
-- Asked: “Read spec.md and index.html. Don't build anything. I'm porting this web app to a Python desktop app using Tkinter, started with python app.py. List what in the spec has to change for a desktop app, and what I should add: a Platform section, the Tkinter canvas for the floor plan and animation, and an embedded matplotlib plot. Ask me anything you need answered first.”
-- Changed: Read both files and provided a spec review only; no app or spec implementation changed.
-- Worked: Yes; the review was provided. Target operating systems and source-versus-packaged distribution would help make the Platform section precise.
+## Request 2
 
-## Request: Repeat desktop-port spec review
+> did you add an entry to prompts.md?
 
-- Asked: “Read spec.md and index.html. Don't build anything. I'm porting this web app to a Python desktop app using Tkinter, started with python app.py. List what in the spec has to change for a desktop app, and what I should add: a Platform section, the Tkinter canvas for the floor plan and animation, and an embedded matplotlib plot. Ask me anything you need answered first.”
-- Changed: Re-read both files and provided the same spec review; no app or spec implementation changed.
-- Worked: Yes; the review was provided. Target operating systems and source-versus-packaged distribution would help make the Platform section precise.
+- Changed: Added an entry acknowledging that I had omitted the prompt log on Request 1; committed as `cadade5` (`Record prompt log correction`).
+- Worked: Yes.
 
-## Request: Ask why the request was missing
+## Request 3
 
-- Asked: “so it's not in prompts.md. Why is that?”
-- Changed: Verified the file and Git history, then replaced summary descriptions of the desktop-port requests with their exact wording.
-- Worked: Yes; the exact prompts are now recorded in `prompts.md`.
+> Read spec.md and index.html. Don't build anything. I'm porting this web app to a Python desktop app using Tkinter, started with python app.py. List what in the spec has to change for a desktop app, and what I should add: a Platform section, the Tkinter canvas for the floor plan and animation, and an embedded matplotlib plot. Ask me anything you need answered first.
+
+- Changed: Read `spec.md` and `index.html` and provided a desktop-port spec review; no app or spec implementation changed. Logged the request as a summary, then corrected it to this exact wording.
+- Worked: Yes; committed the review log as `d968fcd` (`Log desktop port spec review request`).
+
+## Request 4
+
+> Read spec.md and index.html. Don't build anything. I'm porting this web app to a Python desktop app using Tkinter, started with python app.py. List what in the spec has to change for a desktop app, and what I should add: a Platform section, the Tkinter canvas for the floor plan and animation, and an embedded matplotlib plot. Ask me anything you need answered first.
+
+- Changed: Re-read both files and provided the desktop-port spec review; no app or spec implementation changed. Logged the request as a summary, then corrected it to this exact wording.
+- Worked: Yes; committed the review log as `e5286a8` (`Log repeated desktop port review request`).
+
+## Request 5
+
+> so it's not in prompts.md. Why is that?
+
+- Changed: Checked the file and Git history, then updated the desktop-port entries to include the exact prompt wording; committed as `9522730` (`Record desktop port prompts verbatim`).
+- Worked: Partly; the wording was corrected, but I still omitted Request 1 from the log.
+
+## Request 6
+
+> no i need every single request i put in to be uploaded to prompts.md, i only see the first one.
+
+- Changed: Rebuilt this file as a complete verbatim log of all six user requests in this conversation.
+- Worked: Yes; all six requests and their outcomes are now recorded here.
