@@ -88,3 +88,10 @@
 
 - Changed: Added the headless simulation model/calculation functions in `simulation.py` and a minimal Tkinter run-summary window in `app.py`, using the HTML example geometry and defaults. No editor, live animation, or plot was added.
 - Worked: Stage 1 implementation is in place. Tests were not run.
+
+## Request 14
+
+> commit these changes
+
+- Changed: Verified the stage-one implementation was already committed as `453fa85`; no additional source changes were needed.
+- Worked: Yes; the requested app and simulation files are committed.
