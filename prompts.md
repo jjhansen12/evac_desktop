@@ -109,3 +109,10 @@
 
 - Changed: Verified the stage-two editor and placement work was already committed as `d51fc89`; no additional source changes were needed.
 - Worked: Yes; the requested changes are committed.
+
+## Request 17
+
+> ok awesome, now let's do stages 3 and 4. Use index.html as a reference for how the app should behave. Put all calculations in clearly named functions. commit changes after. please try to do it fairly quickly. thanks.
+
+- Changed: Added fixed-step live simulation with animated Tkinter canvas agents, pause/resume/reset, live Matplotlib remaining-crowd plot and metrics, slower-walker settings and results, click-to-block exits with rerouting, and same-placement open-vs-blocked comparison. Kept calculations in named functions in `simulation.py`. Left `index.html` untouched.
+- Worked: Yes; Python syntax compilation and `git diff --check` passed. Interactive GUI behavior was not manually exercised.

@@ -60,6 +60,9 @@ class SimulationParameters:
     door_flow_people_min_ft: float = 24.0
     exit_width_ft: float = 6.0
     exit_widths_ft: tuple[tuple[str, float], ...] = ()
+    slower_walker_percentage: int = 0
+    slower_speed_fraction: float = 1.0
+    blocked_exit_ids: tuple[str, ...] = ()
     step_seconds: float = SIMULATION_STEP_SECONDS
     max_duration_seconds: float = MAX_SIMULATION_SECONDS
 
@@ -74,6 +77,10 @@ class SimulationAgent:
     queued_exit_id: str | None = None
     exited: bool = False
     exit_time_seconds: float | None = None
+    slower_walker: bool = False
+    base_speed_ft_s: float = 4.0
+    previous_room_cell: Cell | None = None
+    unreachable: bool = False
 
 
 @dataclass
@@ -86,6 +93,8 @@ class SimulationState:
     exit_queues: dict[str, deque[int]]
     door_credits: dict[str, float]
     exited_by_exit: dict[str, int]
+    blocked_exit_ids: set[str] = field(default_factory=set)
+    chart_samples: list[tuple[float, int]] = field(default_factory=list)
     simulation_time_seconds: float = 0.0
     exited_count: int = 0
     t50_seconds: float | None = None
@@ -107,6 +116,12 @@ class SimulationResult:
     queued_count: int
     exited_by_exit: dict[str, int]
     seed: int
+    normal_remaining_count: int
+    slower_remaining_count: int
+    normal_average_exit_seconds: float | None
+    slower_average_exit_seconds: float | None
+    unreachable_count: int
+    chart_samples: tuple[tuple[float, int], ...]
 
 
 def calculate_perimeter_cells(width_ft: int, height_ft: int) -> frozenset[Cell]:
@@ -334,6 +349,18 @@ def validate_simulation_parameters(parameters: SimulationParameters) -> list[str
         )
         if error:
             errors.append(error)
+    error = calculate_number_validation_error(
+        parameters.slower_walker_percentage,
+        0,
+        100,
+        1,
+        "Slower walkers percentage",
+    )
+    if error:
+        errors.append(error)
+    error = calculate_slower_speed_fraction_validation_error(parameters.slower_speed_fraction)
+    if error:
+        errors.append(error)
     if not math.isfinite(parameters.step_seconds) or parameters.step_seconds <= 0:
         errors.append("Simulation step must be a positive finite number.")
     if not math.isfinite(parameters.max_duration_seconds) or parameters.max_duration_seconds <= 0:
@@ -343,6 +370,36 @@ def validate_simulation_parameters(parameters: SimulationParameters) -> list[str
         if not math.isclose(step_count, round(step_count), rel_tol=0.0, abs_tol=1e-8):
             errors.append("Maximum duration must align with the simulation step.")
     return errors
+
+
+def calculate_slower_walker_settings(
+    crowd_size: int,
+    percentage: int,
+    speed_fraction: float,
+) -> tuple[int, int]:
+    """Return normal and slower counts for one run."""
+
+    slower_count = math.ceil(crowd_size * percentage / 100)
+    return crowd_size - slower_count, slower_count
+
+
+def calculate_slower_speed_fraction_validation_error(value: object) -> str | None:
+    """Validate the reduced speed fraction, including the reference quarter-step endpoints."""
+
+    try:
+        fraction = float(value)
+    except (TypeError, ValueError):
+        return "Reduced speed fraction must be a number."
+    if not math.isfinite(fraction):
+        return "Reduced speed fraction must be finite."
+    if fraction < 0.25 or fraction > 1.0:
+        return "Reduced speed fraction must be from 0.25 to 1.00."
+    if fraction in {0.25, 0.75}:
+        return None
+    step_count = fraction * 10
+    if not math.isclose(step_count, round(step_count), rel_tol=0.0, abs_tol=1e-8):
+        return "Reduced speed fraction must use 0.10 steps."
+    return None
 
 
 def validate_room_plan(plan: RoomPlan) -> list[str]:
@@ -451,23 +508,52 @@ def calculate_random_placement(
 
 
 def calculate_traversable_cells(plan: RoomPlan) -> frozenset[Cell]:
-    """Return cells occupants may walk through, including exit cells."""
+    """Return cells occupants may walk through, respecting blocked exits."""
 
-    exit_cells = {cell for exit_segment in plan.exits for cell in exit_segment.cells}
+    return calculate_traversable_cells_with_blocked_exits(plan, ())
+
+
+def calculate_traversable_cells_with_blocked_exits(
+    plan: RoomPlan,
+    blocked_exit_ids: Iterable[str],
+) -> frozenset[Cell]:
+    """Return open room cells and unblocked exits as traversable cells."""
+
+    blocked_ids = set(blocked_exit_ids)
+    open_exit_cells = {
+        cell
+        for exit_segment in plan.exits
+        if exit_segment.exit_id not in blocked_ids
+        for cell in exit_segment.cells
+    }
+    blocked_cells = {
+        cell
+        for exit_segment in plan.exits
+        if exit_segment.exit_id in blocked_ids
+        for cell in exit_segment.cells
+    }
     return frozenset(
         Cell(x, y)
         for y in range(plan.height_ft)
         for x in range(plan.width_ft)
-        if (Cell(x, y) not in plan.walls or Cell(x, y) in exit_cells)
+        if (Cell(x, y) not in plan.walls or Cell(x, y) in open_exit_cells)
         and Cell(x, y) not in plan.obstacles
+        and Cell(x, y) not in blocked_cells
     )
 
 
-def calculate_route_map(plan: RoomPlan) -> tuple[dict[Cell, int], dict[Cell, Cell]]:
+def calculate_route_map(
+    plan: RoomPlan,
+    blocked_exit_ids: Iterable[str] = (),
+) -> tuple[dict[Cell, int], dict[Cell, Cell]]:
     """Calculate shortest distances and deterministic next steps to a nearest exit."""
 
-    traversable = calculate_traversable_cells(plan)
-    ordered_exits = sorted(plan.exits, key=lambda exit_segment: exit_segment.exit_id)
+    blocked_ids = set(blocked_exit_ids)
+    traversable = calculate_traversable_cells_with_blocked_exits(plan, blocked_ids)
+    ordered_exits = sorted(
+        (exit_segment for exit_segment in plan.exits if exit_segment.exit_id not in blocked_ids),
+        key=lambda exit_segment: exit_segment.exit_id,
+    )
     frontier: deque[Cell] = deque()
     distances: dict[Cell, int] = {}
     next_cells: dict[Cell, Cell] = {}
@@ -504,10 +590,16 @@ def validate_simulation_start(
     parameters: SimulationParameters,
     placement: Iterable[Cell],
     placement_mode: str = "whole",
+    allow_unreachable: bool = False,
 ) -> list[str]:
     """Check that a proposed run has valid settings, geometry, space, and routes."""
 
     errors = validate_simulation_parameters(parameters) + validate_room_plan(plan)
+    exit_ids = {exit_segment.exit_id for exit_segment in plan.exits}
+    if not set(parameters.blocked_exit_ids) <= exit_ids:
+        errors.append("A blocked exit no longer exists in the current plan.")
+    if plan.exits and len(set(parameters.blocked_exit_ids)) >= len(plan.exits):
+        errors.append("At least one exit must remain open.")
     placement_cells = tuple(placement)
     if len(placement_cells) != parameters.crowd_size:
         errors.append(f"Placement must contain exactly {parameters.crowd_size} people.")
@@ -524,9 +616,9 @@ def validate_simulation_start(
         errors.append(f"Not enough open space to place {parameters.crowd_size} people.")
 
     if not errors:
-        route_distances, _ = calculate_route_map(plan)
+        route_distances, _ = calculate_route_map(plan, parameters.blocked_exit_ids)
         unreachable_count = sum(cell not in route_distances for cell in placement_cells)
-        if unreachable_count:
+        if unreachable_count and not allow_unreachable:
             errors.append(f"{unreachable_count} people cannot reach an open exit.")
     return errors
 
@@ -539,6 +631,11 @@ def validate_simulation_setup(
     """Check whether a fresh placement can be made and every candidate can reach an exit."""
 
     errors = validate_simulation_parameters(parameters) + validate_room_plan(plan)
+    exit_ids = {exit_segment.exit_id for exit_segment in plan.exits}
+    if not set(parameters.blocked_exit_ids) <= exit_ids:
+        errors.append("A blocked exit no longer exists in the current plan.")
+    if plan.exits and len(set(parameters.blocked_exit_ids)) >= len(plan.exits):
+        errors.append("At least one exit must remain open.")
     if placement_mode not in {"whole", "region"}:
         errors.append("Choose a valid crowd placement mode.")
     if placement_mode == "region" and not plan.crowd_region:
@@ -547,7 +644,7 @@ def validate_simulation_setup(
     if len(candidate_cells) < parameters.crowd_size:
         errors.append(f"Not enough open space to place {parameters.crowd_size} people.")
     if not errors:
-        route_distances, _ = calculate_route_map(plan)
+        route_distances, _ = calculate_route_map(plan, parameters.blocked_exit_ids)
         unreachable_count = sum(cell not in route_distances for cell in candidate_cells)
         if unreachable_count:
             errors.append(f"{unreachable_count} open cells have no route to an exit.")
@@ -656,11 +753,14 @@ def calculate_run_status(
     remaining_people: int,
     elapsed_seconds: float,
     max_duration_seconds: float,
+    unreachable_people: int = 0,
 ) -> str:
     """Return running, complete, or incomplete for the current run state."""
 
     if remaining_people == 0:
         return "complete"
+    if unreachable_people >= remaining_people and remaining_people > 0:
+        return "incomplete"
     if elapsed_seconds >= max_duration_seconds:
         return "incomplete"
     return "running"
@@ -669,19 +769,44 @@ def calculate_run_status(
 def initialize_simulation_state(
     plan: RoomPlan,
     placement: Iterable[Cell],
+    parameters: SimulationParameters | None = None,
 ) -> SimulationState:
     """Create agent, route, queue, and throughput-credit state for a run."""
 
-    route_distances, next_cells = calculate_route_map(plan)
-    agents = [SimulationAgent(agent_id, cell) for agent_id, cell in enumerate(placement)]
-    return SimulationState(
+    run_parameters = parameters or SimulationParameters()
+    blocked_ids = set(run_parameters.blocked_exit_ids)
+    route_distances, next_cells = calculate_route_map(plan, blocked_ids)
+    positions = tuple(placement)
+    _normal_count, slower_count = calculate_slower_walker_settings(
+        len(positions),
+        run_parameters.slower_walker_percentage,
+        run_parameters.slower_speed_fraction,
+    )
+    agents = [
+        SimulationAgent(
+            agent_id=agent_id,
+            cell=cell,
+            slower_walker=agent_id < slower_count,
+            base_speed_ft_s=(
+                run_parameters.walking_speed_ft_s * run_parameters.slower_speed_fraction
+                if agent_id < slower_count
+                else run_parameters.walking_speed_ft_s
+            ),
+            unreachable=cell not in route_distances,
+        )
+        for agent_id, cell in enumerate(positions)
+    ]
+    state = SimulationState(
         agents=agents,
         route_distances=route_distances,
         next_cells=next_cells,
         exit_queues={exit_segment.exit_id: deque() for exit_segment in plan.exits},
         door_credits={exit_segment.exit_id: 0.0 for exit_segment in plan.exits},
         exited_by_exit={exit_segment.exit_id: 0 for exit_segment in plan.exits},
+        blocked_exit_ids=blocked_ids,
     )
+    state.chart_samples.append((0.0, len(agents)))
+    return state
 
 
 def calculate_agent_exit_lookup(plan: RoomPlan) -> dict[Cell, str]:
@@ -690,6 +815,21 @@ def calculate_agent_exit_lookup(plan: RoomPlan) -> dict[Cell, str]:
     return {
         cell: exit_segment.exit_id
         for exit_segment in plan.exits
+        for cell in exit_segment.cells
+    }
+
+
+def calculate_open_agent_exit_lookup(
+    plan: RoomPlan,
+    blocked_exit_ids: Iterable[str],
+) -> dict[Cell, str]:
+    """Map only unblocked exit cells to their IDs."""
+
+    blocked_ids = set(blocked_exit_ids)
+    return {
+        cell: exit_segment.exit_id
+        for exit_segment in plan.exits
+        if exit_segment.exit_id not in blocked_ids
         for cell in exit_segment.cells
     }
 
@@ -710,8 +850,13 @@ def advance_simulation_step(
     if state.status != "running":
         return state
 
+    active_exits = tuple(
+        exit_segment
+        for exit_segment in plan.exits
+        if exit_segment.exit_id not in state.blocked_exit_ids
+    )
     door_allowances: dict[str, int] = {}
-    for exit_segment in plan.exits:
+    for exit_segment in active_exits:
         allowance, credit = calculate_door_service_allowance(
             parameters.door_flow_people_min_ft,
             calculate_exit_width_for_parameters(parameters, exit_segment),
@@ -722,14 +867,14 @@ def advance_simulation_step(
         state.door_credits[exit_segment.exit_id] = credit
 
     local_density = calculate_local_density_counts(state.agents)
-    exit_lookup = calculate_agent_exit_lookup(plan)
-    new_arrivals: dict[str, list[int]] = {exit_segment.exit_id: [] for exit_segment in plan.exits}
+    exit_lookup = calculate_open_agent_exit_lookup(plan, state.blocked_exit_ids)
+    new_arrivals: dict[str, list[int]] = {exit_segment.exit_id: [] for exit_segment in active_exits}
 
     for agent in state.agents:
-        if agent.exited or agent.queued_exit_id is not None:
+        if agent.exited or agent.queued_exit_id is not None or agent.unreachable:
             continue
         effective_speed = calculate_effective_walking_speed(
-            parameters.walking_speed_ft_s,
+            agent.base_speed_ft_s,
             local_density.get(agent.agent_id, 0),
         )
         movement_count, agent.move_credit_ft = calculate_movement_step_count(
@@ -741,14 +886,16 @@ def advance_simulation_step(
             next_cell = state.next_cells.get(agent.cell)
             if next_cell is None:
                 break
+            previous_cell = agent.cell
             agent.cell = next_cell
             exit_id = exit_lookup.get(agent.cell)
             if exit_id is not None:
                 agent.queued_exit_id = exit_id
+                agent.previous_room_cell = previous_cell
                 new_arrivals[exit_id].append(agent.agent_id)
                 break
 
-    for exit_segment in plan.exits:
+    for exit_segment in active_exits:
         exit_id = exit_segment.exit_id
         queue = state.exit_queues[exit_id]
         queue.extend(new_arrivals[exit_id])
@@ -757,6 +904,8 @@ def advance_simulation_step(
             agent = state.agents[agent_id]
             agent.exited = True
             agent.queued_exit_id = None
+            agent.previous_room_cell = None
+            agent.exit_time_seconds = state.simulation_time_seconds + parameters.step_seconds
             state.exited_by_exit[exit_id] += 1
             state.exited_count += 1
 
@@ -768,12 +917,61 @@ def advance_simulation_step(
     if state.t90_seconds is None and state.exited_count >= t90_count:
         state.t90_seconds = state.simulation_time_seconds
     remaining = calculate_remaining_people(len(state.agents), state.exited_count)
+    unreachable_count = sum(
+        agent.unreachable and not agent.exited
+        for agent in state.agents
+    )
+    state.chart_samples.append((state.simulation_time_seconds, remaining))
     state.status = calculate_run_status(
         remaining,
         state.simulation_time_seconds,
         parameters.max_duration_seconds,
+        unreachable_count,
     )
     return state
+
+
+def recalculate_routes_after_exit_change(
+    state: SimulationState,
+    plan: RoomPlan,
+    blocked_exit_ids: Iterable[str],
+) -> SimulationState:
+    """Apply exit-block changes and reroute or mark remaining agents unreachable."""
+
+    blocked_ids = set(blocked_exit_ids)
+    blocked_queues = {
+        exit_id: state.exit_queues.get(exit_id, deque())
+        for exit_id in blocked_ids
+    }
+    for exit_id, queue in blocked_queues.items():
+        for agent_id in queue:
+            agent = state.agents[agent_id]
+            if agent.previous_room_cell is not None:
+                agent.cell = agent.previous_room_cell
+            agent.previous_room_cell = None
+            agent.queued_exit_id = None
+        queue.clear()
+
+    state.blocked_exit_ids = blocked_ids
+    state.route_distances, state.next_cells = calculate_route_map(plan, blocked_ids)
+    for agent in state.agents:
+        if agent.exited:
+            continue
+        agent.unreachable = agent.cell not in state.route_distances
+    return state
+
+
+def calculate_average_exit_time(agents: Iterable[SimulationAgent], slower_walkers: bool) -> float | None:
+    """Calculate mean exit time for either the normal or slower walker group."""
+
+    exit_times = [
+        agent.exit_time_seconds
+        for agent in agents
+        if agent.exited
+        and agent.slower_walker is slower_walkers
+        and agent.exit_time_seconds is not None
+    ]
+    return sum(exit_times) / len(exit_times) if exit_times else None
 
 
 def calculate_simulation_result(state: SimulationState, seed: int) -> SimulationResult:
@@ -782,6 +980,14 @@ def calculate_simulation_result(state: SimulationState, seed: int) -> Simulation
     total_people = len(state.agents)
     remaining = calculate_remaining_people(total_people, state.exited_count)
     total_time = state.simulation_time_seconds if state.status == "complete" else None
+    normal_remaining = sum(
+        not agent.slower_walker and not agent.exited
+        for agent in state.agents
+    )
+    slower_remaining = sum(
+        agent.slower_walker and not agent.exited
+        for agent in state.agents
+    )
     return SimulationResult(
         status=state.status,
         simulation_time_seconds=state.simulation_time_seconds,
@@ -793,6 +999,12 @@ def calculate_simulation_result(state: SimulationState, seed: int) -> Simulation
         queued_count=calculate_queue_length(state),
         exited_by_exit=dict(state.exited_by_exit),
         seed=seed,
+        normal_remaining_count=normal_remaining,
+        slower_remaining_count=slower_remaining,
+        normal_average_exit_seconds=calculate_average_exit_time(state.agents, False),
+        slower_average_exit_seconds=calculate_average_exit_time(state.agents, True),
+        unreachable_count=sum(agent.unreachable and not agent.exited for agent in state.agents),
+        chart_samples=tuple(state.chart_samples),
     )
 
 
@@ -801,24 +1013,32 @@ def run_simulation(
     parameters: SimulationParameters,
     seed: int | None = None,
     placement_mode: str = "whole",
+    initial_placement: Iterable[Cell] | None = None,
+    allow_unreachable: bool = False,
 ) -> SimulationResult:
-    """Run a complete headless simulation and return its final summary."""
+    """Run a complete headless simulation from a fresh or shared placement."""
 
     errors = validate_simulation_parameters(parameters) + validate_room_plan(plan)
     if errors:
         raise ValueError("\n".join(errors))
 
-    placement, seed_used = calculate_random_placement(
-        plan,
-        parameters.crowd_size,
-        seed,
-        placement_mode,
+    if initial_placement is None:
+        placement, seed_used = calculate_random_placement(
+            plan,
+            parameters.crowd_size,
+            seed,
+            placement_mode,
+        )
+    else:
+        placement = tuple(initial_placement)
+        seed_used = 0 if seed is None else seed
+    start_errors = validate_simulation_start(
+        plan, parameters, placement, placement_mode, allow_unreachable
     )
-    start_errors = validate_simulation_start(plan, parameters, placement, placement_mode)
     if start_errors:
         raise ValueError("\n".join(start_errors))
 
-    state = initialize_simulation_state(plan, placement)
+    state = initialize_simulation_state(plan, placement, parameters)
     max_step_count = math.ceil(
         parameters.max_duration_seconds / parameters.step_seconds - 1e-12
     )
@@ -850,3 +1070,12 @@ def calculate_door_limited_time_seconds(
     capacity_people_per_minute = door_flow_people_min_ft * exit_width_ft
     people_to_serve = crowd_size * evacuated_fraction
     return people_to_serve / capacity_people_per_minute * 60.0
+
+
+def calculate_chart_view(
+    total_people: int,
+    current_time_seconds: float,
+) -> tuple[float, int]:
+    """Return stable x/y limits for the live remaining-people plot."""
+
+    return max(230.0, current_time_seconds), max(1, total_people)

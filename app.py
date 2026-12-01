@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from queue import Empty, Queue
 import math
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox, ttk
+
+from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+from matplotlib.figure import Figure
 
 from simulation import (
     Cell,
@@ -14,15 +19,23 @@ from simulation import (
     ROOM_WIDTH_FT,
     SimulationParameters,
     SimulationResult,
+    SimulationState,
+    advance_simulation_step,
+    calculate_average_exit_time,
     calculate_cell_from_canvas_coordinates,
     calculate_cell_types_from_plan,
+    calculate_chart_view,
     calculate_formatted_duration,
     calculate_next_cell_type,
     calculate_number_validation_error,
     calculate_open_placement_cells,
     calculate_random_placement,
     calculate_room_plan_from_cell_types,
+    calculate_slower_walker_settings,
+    calculate_slower_speed_fraction_validation_error,
     create_example_plan,
+    initialize_simulation_state,
+    recalculate_routes_after_exit_change,
     run_simulation,
     validate_simulation_parameters,
     validate_room_plan,
@@ -40,8 +53,8 @@ class EvacuationApp:
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
         self.root.title("Stadium Evacuation Simulator")
-        self.root.geometry("1180x800")
-        self.root.minsize(1080, 720)
+        self.root.geometry("1300x1020")
+        self.root.minsize(1180, 900)
         self.plan = create_example_plan()
         self.cell_types = calculate_cell_types_from_plan(self.plan)
         self.active_tool = "Wall"
@@ -49,6 +62,22 @@ class EvacuationApp:
         self.preview_placement: tuple[Cell, ...] = ()
         self.is_running = False
         self.has_plan_edits = False
+        self.is_paused = False
+        self.is_comparing = False
+        self.blocked_exit_ids: set[str] = set()
+        self.simulation_state: SimulationState | None = None
+        self.simulation_parameters: SimulationParameters | None = None
+        self.step_callback_id: str | None = None
+        self.animation_callback_id: str | None = None
+        self.comparison_poll_id: str | None = None
+        self.animation_from_positions: dict[int, tuple[float, float]] = {}
+        self.animation_to_positions: dict[int, tuple[float, float]] = {}
+        self.animation_started_at = 0.0
+        self.animation_duration_seconds = 0.0
+        self.paused_animation_fraction = 0.0
+        self.agent_dot_items: dict[int, int] = {}
+        self.compare_worker_messages: Queue[tuple[str, object]] = Queue()
+        self.last_result: SimulationResult | None = None
         self.exit_width_vars: dict[str, tk.StringVar] = {}
         self.exit_width_error_vars: dict[str, tk.StringVar] = {}
         self.exit_width_defaults: dict[str, float] = {}
@@ -57,24 +86,28 @@ class EvacuationApp:
         self.input_widgets: list[tk.Widget] = []
         self.cell_items: dict[Cell, int] = {}
         self.plan_refresh_callback_id: str | None = None
-        self.worker_messages: Queue[tuple[str, object]] = Queue()
-        self.poll_callback_id: str | None = None
 
         self.crowd_size_var = tk.IntVar(value=500)
         self.walking_speed_var = tk.DoubleVar(value=4.0)
         self.door_flow_var = tk.StringVar(value="24")
+        self.slower_percentage_var = tk.IntVar(value=0)
+        self.slower_fraction_var = tk.StringVar(value="1.00")
         self.crowd_placement_var = tk.StringVar(value="Random in whole room")
         self.crowd_size_label_var = tk.StringVar(value="500 people")
         self.walking_speed_label_var = tk.StringVar(value="4.0 ft/s")
+        self.slower_percentage_label_var = tk.StringVar(value="0%")
         self.plan_status_var = tk.StringVar(value="Example plan loaded")
         self.run_status_var = tk.StringVar(value="Not started")
         self.door_flow_error_var = tk.StringVar(value="")
+        self.slower_fraction_error_var = tk.StringVar(value="")
         self.total_time_var = tk.StringVar(value="—")
         self.t50_var = tk.StringVar(value="—")
         self.t90_var = tk.StringVar(value="—")
         self.remaining_var = tk.StringVar(value="500 people")
         self.exit_summary_var = tk.StringVar(value="Not started")
         self.seed_var = tk.StringVar(value="—")
+        self.walker_average_var = tk.StringVar(value="Normal: — · Slower: —")
+        self.walker_count_var = tk.StringVar(value="Slower walkers: 0% at 1.00×")
 
         self._build_window()
         self._sync_exit_width_controls()
@@ -131,9 +164,21 @@ class EvacuationApp:
             resolution=0.5,
             unit="ft/s",
         )
-        self._add_numeric_control(
+        self._add_scale_control(
             controls,
             row=2,
+            label="Slower walkers",
+            variable=self.slower_percentage_var,
+            value_label=self.slower_percentage_label_var,
+            minimum=0,
+            maximum=100,
+            resolution=1,
+            unit="%",
+        )
+        self._add_fraction_control(controls, row=3)
+        self._add_numeric_control(
+            controls,
+            row=4,
             label="Maximum door flow",
             variable=self.door_flow_var,
             minimum=10,
@@ -143,10 +188,10 @@ class EvacuationApp:
             error_var=self.door_flow_error_var,
         )
         self.exit_width_frame = ttk.LabelFrame(controls, text="Exit widths", padding=8)
-        self.exit_width_frame.grid(row=4, column=0, sticky="ew", pady=(6, 8))
+        self.exit_width_frame.grid(row=5, column=0, sticky="ew", pady=(6, 8))
 
         placement_frame = ttk.Frame(controls)
-        placement_frame.grid(row=5, column=0, sticky="ew", pady=(0, 8))
+        placement_frame.grid(row=6, column=0, sticky="ew", pady=(0, 8))
         placement_frame.columnconfigure(0, weight=1)
         ttk.Label(placement_frame, text="Crowd placement").grid(row=0, column=0, sticky="w")
         self.placement_menu = ttk.Combobox(
@@ -158,24 +203,38 @@ class EvacuationApp:
         self.placement_menu.grid(row=1, column=0, sticky="ew", pady=(4, 0))
         self.placement_menu.bind("<<ComboboxSelected>>", self._on_input_event)
 
-        ttk.Separator(controls).grid(row=6, column=0, sticky="ew", pady=8)
+        ttk.Separator(controls).grid(row=7, column=0, sticky="ew", pady=8)
         ttk.Label(
             controls,
             text="Crowd preview uses the selected placement mode. Start creates a fresh placement.",
             wraplength=295,
             foreground="#475467",
-        ).grid(row=7, column=0, sticky="w", pady=(0, 8))
+        ).grid(row=8, column=0, sticky="w", pady=(0, 8))
 
         button_row = ttk.Frame(controls)
-        button_row.grid(row=8, column=0, sticky="ew")
-        for column in range(3):
+        button_row.grid(row=9, column=0, sticky="ew")
+        for column in range(2):
             button_row.columnconfigure(column, weight=1)
         self.start_button = ttk.Button(button_row, text="Start", command=self._start_run)
         self.start_button.grid(row=0, column=0, sticky="ew", padx=(0, 5))
+        self.pause_button = ttk.Button(
+            button_row,
+            text="Pause",
+            command=self._toggle_pause,
+            state="disabled",
+        )
+        self.pause_button.grid(row=0, column=1, sticky="ew", padx=(5, 0))
         self.reset_button = ttk.Button(button_row, text="Reset", command=self._reset_results)
-        self.reset_button.grid(row=0, column=1, sticky="ew", padx=5)
+        self.reset_button.grid(row=1, column=0, sticky="ew", padx=(0, 5), pady=(6, 0))
         self.load_button = ttk.Button(button_row, text="Load Example", command=self._load_example)
-        self.load_button.grid(row=0, column=2, sticky="ew", padx=(5, 0))
+        self.load_button.grid(row=1, column=1, sticky="ew", padx=(5, 0), pady=(6, 0))
+        self.compare_button = ttk.Button(
+            controls,
+            text="Compare open vs. blocked exits",
+            command=self._start_comparison,
+            state="disabled",
+        )
+        self.compare_button.grid(row=10, column=0, sticky="ew", pady=(8, 0))
 
         work_area = ttk.Frame(outer)
         work_area.grid(row=1, column=1, sticky="nsew", padx=(8, 0))
@@ -237,6 +296,7 @@ class EvacuationApp:
         self._add_legend_item(legend, "#9aa4b2", "Obstacle")
         self._add_legend_item(legend, "#dce6ff", "Crowd region")
         self._add_legend_item(legend, "#3157d5", "People")
+        self._add_legend_item(legend, "#e6a23c", "Slower walkers")
 
         results = ttk.LabelFrame(work_area, text="Run summary", padding=9)
         results.grid(row=4, column=0, sticky="ew")
@@ -251,6 +311,49 @@ class EvacuationApp:
         ttk.Label(results, textvariable=self.seed_var, foreground="#667085").grid(
             row=3, column=0, columnspan=4, sticky="e", padx=8, pady=(5, 0)
         )
+        ttk.Label(results, textvariable=self.walker_average_var, foreground="#475467").grid(
+            row=4, column=0, columnspan=4, sticky="w", padx=8, pady=(4, 0)
+        )
+        ttk.Label(results, textvariable=self.walker_count_var, foreground="#475467").grid(
+            row=5, column=0, columnspan=4, sticky="w", padx=8, pady=(3, 0)
+        )
+
+        plot_frame = ttk.LabelFrame(work_area, text="People remaining", padding=4)
+        plot_frame.grid(row=5, column=0, sticky="ew", pady=(8, 0))
+        self.figure = Figure(figsize=(7.2, 2.0), dpi=90, tight_layout=True)
+        self.chart_axes = self.figure.add_subplot(111)
+        self.chart_axes.set_xlabel("Simulation time (seconds)")
+        self.chart_axes.set_ylabel("People")
+        self.chart_axes.grid(True, alpha=0.25)
+        self.chart_line, = self.chart_axes.plot([], [], color="#3157d5", linewidth=2)
+        self.chart_canvas = FigureCanvasTkAgg(self.figure, master=plot_frame)
+        self.chart_canvas.get_tk_widget().pack(fill="x", expand=True)
+
+        comparison_frame = ttk.LabelFrame(work_area, text="Exit comparison", padding=5)
+        comparison_frame.grid(row=6, column=0, sticky="ew", pady=(8, 0))
+        comparison_columns = (
+            "scenario", "open", "blocked", "total", "t50", "t90", "remaining", "status"
+        )
+        self.comparison_table = ttk.Treeview(
+            comparison_frame,
+            columns=comparison_columns,
+            show="headings",
+            height=2,
+        )
+        headings = {
+            "scenario": "Scenario",
+            "open": "Open",
+            "blocked": "Blocked",
+            "total": "Total",
+            "t50": "t50",
+            "t90": "t90",
+            "remaining": "Remaining",
+            "status": "Status",
+        }
+        for column, title in headings.items():
+            self.comparison_table.heading(column, text=title)
+            self.comparison_table.column(column, width=78, minwidth=58, stretch=True, anchor="center")
+        self.comparison_table.pack(fill="x", expand=True)
 
     def _add_scale_control(
         self,
@@ -340,6 +443,34 @@ class EvacuationApp:
         spinbox.bind("<<Decrement>>", self._on_input_event)
         self.input_widgets.append(spinbox)
         return spinbox
+
+    def _add_fraction_control(self, parent: ttk.LabelFrame, row: int) -> None:
+        """Add the reduced-speed fraction input and its field error."""
+
+        field = ttk.Frame(parent)
+        field.grid(row=row, column=0, sticky="ew", pady=5)
+        field.columnconfigure(1, weight=1)
+        ttk.Label(field, text="Reduced speed fraction").grid(row=0, column=0, sticky="w")
+        spinbox = ttk.Spinbox(
+            field,
+            textvariable=self.slower_fraction_var,
+            from_=0.25,
+            to=1.0,
+            increment=0.10,
+            width=8,
+            format="%.2f",
+        )
+        spinbox.grid(row=0, column=1, sticky="e", padx=(8, 4))
+        ttk.Label(field, text="× speed", foreground="#667085").grid(row=0, column=2, sticky="w")
+        ttk.Label(
+            field,
+            textvariable=self.slower_fraction_error_var,
+            foreground="#c84a42",
+        ).grid(row=1, column=0, columnspan=3, sticky="w")
+        for sequence in ("<KeyRelease>", "<FocusOut>", "<<Increment>>", "<<Decrement>>"):
+            spinbox.bind(sequence, self._on_input_event)
+        self.input_widgets.append(spinbox)
+        self.slower_fraction_spinbox = spinbox
 
     @staticmethod
     def _add_compact_result(
@@ -483,6 +614,17 @@ class EvacuationApp:
         if door_error:
             errors.append(door_error)
 
+        slower_fraction_error = calculate_slower_speed_fraction_validation_error(
+            self.slower_fraction_var.get()
+        )
+        self.slower_fraction_error_var.set(slower_fraction_error or "")
+        try:
+            slower_fraction = float(self.slower_fraction_var.get())
+        except (TypeError, ValueError):
+            slower_fraction = 1.0
+        if slower_fraction_error:
+            errors.append(slower_fraction_error)
+
         exit_widths: list[tuple[str, float]] = []
         for exit_id, variable in self.exit_width_vars.items():
             error = calculate_number_validation_error(
@@ -504,6 +646,9 @@ class EvacuationApp:
                 door_flow_people_min_ft=door_flow,
                 exit_width_ft=exit_widths[0][1] if exit_widths else 6.0,
                 exit_widths_ft=tuple(exit_widths),
+                slower_walker_percentage=int(self.slower_percentage_var.get()),
+                slower_speed_fraction=slower_fraction,
+                blocked_exit_ids=tuple(sorted(self.blocked_exit_ids)),
             )
         except (TypeError, ValueError):
             return None, errors + ["Enter valid numeric values for all simulation inputs."]
@@ -531,6 +676,15 @@ class EvacuationApp:
             if parameters is not None
             else []
         )
+        comparison_errors = (
+            validate_simulation_setup(
+                plan,
+                replace(parameters, blocked_exit_ids=()),
+                placement_mode,
+            )
+            if parameters is not None and self.blocked_exit_ids
+            else ["No exits selected for comparison."]
+        )
         error = (
             parameter_errors[0] if parameter_errors
             else plan_errors[0] if plan_errors
@@ -541,6 +695,13 @@ class EvacuationApp:
         self.plan = plan
         self._draw_crowd_preview()
         self._draw_exit_labels()
+        self.compare_button.configure(
+            state=(
+                "normal"
+                if not self.is_running and self.blocked_exit_ids and not comparison_errors
+                else "disabled"
+            )
+        )
         if self.is_running:
             self.start_button.configure(state="disabled")
         elif error:
@@ -565,6 +726,7 @@ class EvacuationApp:
             return
         self.preview_placement = ()
         self._clear_run_results()
+        self._clear_agent_dots()
         self._draw_crowd_preview()
         self._schedule_plan_refresh()
 
@@ -618,14 +780,26 @@ class EvacuationApp:
                 center_x = 1.5
             elif all(cell.x == ROOM_WIDTH_FT - 1 for cell in exit_segment.cells):
                 center_x = ROOM_WIDTH_FT - 1.5
-            self.canvas.create_text(
+            blocked = exit_segment.exit_id in self.blocked_exit_ids
+            label_id = self.canvas.create_text(
                 center_x * self.CELL_SIZE_PX,
                 center_y * self.CELL_SIZE_PX,
-                text=f"{exit_segment.exit_id.upper()} · {exit_segment.width_ft:g} ft",
-                fill="#176b55",
+                text=("CLOSED · " if blocked else "") + f"{exit_segment.exit_id.upper()} · {exit_segment.width_ft:g} ft",
+                fill="#b42318" if blocked else "#176b55",
                 font=("TkDefaultFont", 8, "bold"),
-                tags=("exit-label",),
+                tags=("exit-label", f"exit:{exit_segment.exit_id}"),
             )
+            self.canvas.tag_bind(
+                label_id,
+                "<Button-1>",
+                lambda _event, exit_id=exit_segment.exit_id: self._on_exit_label_click(exit_id),
+            )
+
+    def _on_exit_label_click(self, exit_id: str) -> str:
+        """Toggle an exit label without letting the editor tool draw underneath."""
+
+        self._toggle_blocked_exit(exit_id)
+        return "break"
 
     def _draw_cell(self, cell: Cell) -> None:
         """Apply the visual style for one editor cell."""
@@ -642,6 +816,13 @@ class EvacuationApp:
             "region": ("#dce6ff", "gray25"),
         }
         fill, stipple = styles.get(kind, styles["empty"])
+        if kind == "exit":
+            exit_id = next(
+                (segment.exit_id for segment in self.plan.exits if cell in segment.cells),
+                None,
+            )
+            if exit_id in self.blocked_exit_ids:
+                fill, stipple = "#fda29b", "gray25"
         self.canvas.itemconfigure(item, fill=fill, stipple=stipple)
 
     def _draw_crowd_preview(self) -> None:
@@ -709,7 +890,9 @@ class EvacuationApp:
             return
         self.cell_types[cell] = next_type
         self.has_plan_edits = True
+        self.blocked_exit_ids.clear()
         self.preview_placement = ()
+        self._clear_agent_dots()
         self._draw_cell(cell)
         self._draw_crowd_preview()
         self._clear_run_results()
@@ -725,9 +908,26 @@ class EvacuationApp:
         self.exit_summary_var.set("Not started")
         self.seed_var.set("—")
         self.run_status_var.set("Not started")
+        self.walker_average_var.set("Normal: — · Slower: —")
+        self.walker_count_var.set(
+            f"Slower walkers: {self.slower_percentage_var.get()}% at "
+            f"{self.slower_fraction_var.get()}×"
+        )
+        self.chart_line.set_data([], [])
+        comparison_line = getattr(self, "comparison_chart_line", None)
+        if comparison_line is not None:
+            comparison_line.remove()
+            self.comparison_chart_line = None
+        self.chart_axes.set_xlim(0, 230)
+        self.chart_axes.set_ylim(0, max(1, self.crowd_size_var.get()))
+        self.chart_canvas.draw_idle()
+        self.comparison_table.delete(*self.comparison_table.get_children())
 
     def _start_run(self) -> None:
-        """Create a fresh placement, validate it, and start a simulation worker."""
+        """Create a fresh placement and start fixed-step simulation in Tk's event loop."""
+
+        if self.is_running:
+            return
 
         parameters, errors = self._read_parameters()
         if errors or parameters is None:
@@ -756,22 +956,24 @@ class EvacuationApp:
 
         self.plan = plan
         self.preview_placement = placement
-        self._draw_crowd_preview()
+        self._clear_agent_dots()
         self._clear_run_results()
         self.run_status_var.set(f"Running {parameters.crowd_size:,} people…")
+        self.simulation_parameters = parameters
+        self.simulation_state = initialize_simulation_state(plan, placement, parameters)
+        self.last_result = None
+        self._render_agent_dots()
         self.is_running = True
+        self.is_paused = False
+        self.pause_button.configure(text="Pause", state="normal")
         self._set_interaction_enabled(False)
-        worker = threading.Thread(
-            target=self._run_simulation_worker,
-            args=(plan, parameters, seed, placement_mode),
-            name="evacuation-simulation",
-            daemon=True,
-        )
-        worker.start()
-        self._poll_worker_messages()
+        self.seed_var.set(f"Seed: {seed}")
+        self._live_seed = seed
+        self._update_live_outputs()
+        self._schedule_simulation_step()
 
     def _set_interaction_enabled(self, enabled: bool) -> None:
-        """Disable editing and input widgets while a run uses a plan snapshot."""
+        """Disable plan/input edits during a run while keeping reset available."""
 
         for widget in self.input_widgets:
             widget.configure(state="normal" if enabled else "disabled")
@@ -779,43 +981,332 @@ class EvacuationApp:
         for button in self.tool_buttons.values():
             button.configure(state="normal" if enabled else "disabled")
         self.start_button.configure(state="normal" if enabled else "disabled")
-        self.reset_button.configure(state="normal" if enabled else "disabled")
+        self.reset_button.configure(state="disabled" if self.is_comparing else "normal")
         self.load_button.configure(state="normal" if enabled else "disabled")
 
-    def _run_simulation_worker(
-        self,
-        plan,
-        parameters: SimulationParameters,
-        seed: int,
-        placement_mode: str,
-    ) -> None:
-        """Run calculations away from Tk's event thread and queue the result."""
+    def _schedule_simulation_step(self) -> None:
+        if self.is_running and not self.is_paused:
+            interval_ms = max(1, round(self.simulation_parameters.step_seconds * 1000))
+            self.step_callback_id = self.root.after(interval_ms, self._advance_live_step)
 
-        try:
-            result = run_simulation(plan, parameters, seed, placement_mode)
-            self.worker_messages.put(("result", result))
-        except (ValueError, ArithmeticError) as error:
-            self.worker_messages.put(("error", str(error)))
-        except Exception as error:  # Keep an unexpected engine error visible in the window.
-            self.worker_messages.put(("error", f"Simulation error: {error}"))
-
-    def _poll_worker_messages(self) -> None:
-        """Poll for completed work from the Tk main thread."""
-
-        try:
-            message_type, payload = self.worker_messages.get_nowait()
-        except Empty:
-            self.poll_callback_id = self.root.after(50, self._poll_worker_messages)
+    def _advance_live_step(self) -> None:
+        self.step_callback_id = None
+        if not self.is_running or self.is_paused:
             return
+        state = self.simulation_state
+        parameters = self.simulation_parameters
+        if state is None or parameters is None:
+            return
+        before = {agent.agent_id: self._cell_center(agent.cell) for agent in state.agents}
+        advance_simulation_step(state, self.plan, parameters)
+        self.animation_from_positions = before
+        self.animation_to_positions = {
+            agent.agent_id: self._cell_center(agent.cell)
+            for agent in state.agents
+            if not agent.exited
+        }
+        self._render_agent_dots()
+        self._update_live_outputs()
+        if state.status != "running":
+            self.is_running = False
+            self._cancel_animation_callback()
+            self._show_result(self.last_result)
+            self.pause_button.configure(text="Pause", state="disabled")
+            self._set_interaction_enabled(True)
+            self._schedule_plan_refresh()
+            return
+        self.animation_started_at = time.perf_counter()
+        self.animation_duration_seconds = parameters.step_seconds
+        self._schedule_animation_frame()
+        self._schedule_simulation_step()
 
-        self.poll_callback_id = None
-        if message_type == "result" and isinstance(payload, SimulationResult):
-            self._show_result(payload)
+    def _schedule_animation_frame(self) -> None:
+        if self.is_running and not self.is_paused:
+            self.animation_callback_id = self.root.after(40, self._animate_agent_dots)
+
+    def _animate_agent_dots(self) -> None:
+        self.animation_callback_id = None
+        if not self.is_running or self.is_paused:
+            return
+        elapsed = time.perf_counter() - self.animation_started_at
+        fraction = min(1.0, elapsed / max(self.animation_duration_seconds, 1e-9))
+        for agent_id, target in self.animation_to_positions.items():
+            item = self.agent_dot_items.get(agent_id)
+            if item is None:
+                continue
+            start = self.animation_from_positions.get(agent_id, target)
+            x = start[0] + (target[0] - start[0]) * fraction
+            y = start[1] + (target[1] - start[1]) * fraction
+            radius = 2.8
+            self.canvas.coords(item, x - radius, y - radius, x + radius, y + radius)
+        if fraction < 1:
+            self._schedule_animation_frame()
+
+    def _cell_center(self, cell: Cell) -> tuple[float, float]:
+        return (
+            (cell.x + 0.5) * self.CELL_SIZE_PX,
+            (cell.y + 0.5) * self.CELL_SIZE_PX,
+        )
+
+    def _render_agent_dots(self) -> None:
+        state = self.simulation_state
+        if state is None:
+            return
+        self.canvas.delete("crowd-preview")
+        visible_ids = {agent.agent_id for agent in state.agents if not agent.exited}
+        for agent_id in set(self.agent_dot_items) - visible_ids:
+            self.canvas.delete(self.agent_dot_items.pop(agent_id))
+        radius = 2.8
+        for agent in state.agents:
+            if agent.exited:
+                continue
+            center_x, center_y = self._cell_center(agent.cell)
+            color = "#e6a23c" if agent.slower_walker else "#3157d5"
+            outline = "#8a5a00" if agent.slower_walker else ""
+            item = self.agent_dot_items.get(agent.agent_id)
+            if item is None:
+                self.agent_dot_items[agent.agent_id] = self.canvas.create_oval(
+                    center_x - radius, center_y - radius,
+                    center_x + radius, center_y + radius,
+                    fill=color,
+                    outline=outline,
+                    width=0.5 if agent.slower_walker else 0,
+                    tags=("agent-dot",),
+                )
+            else:
+                self.canvas.itemconfigure(
+                    item, fill=color, outline=outline,
+                    width=0.5 if agent.slower_walker else 0,
+                )
+
+    def _clear_agent_dots(self) -> None:
+        for item in self.agent_dot_items.values():
+            self.canvas.delete(item)
+        self.agent_dot_items.clear()
+
+    def _toggle_pause(self) -> None:
+        if not self.is_running:
+            return
+        self.is_paused = not self.is_paused
+        if self.is_paused:
+            self._cancel_simulation_step_callback()
+            self._cancel_animation_callback()
+            self.pause_button.configure(text="Resume")
+            self.run_status_var.set("Paused")
+            self._snap_agent_dots_to_state()
         else:
-            self.run_status_var.set(str(payload))
-        self.is_running = False
+            self.pause_button.configure(text="Pause")
+            self._update_live_outputs()
+            self._schedule_simulation_step()
+
+    def _snap_agent_dots_to_state(self) -> None:
+        state = self.simulation_state
+        if state is None:
+            return
+        for agent in state.agents:
+            if agent.exited or agent.agent_id not in self.agent_dot_items:
+                continue
+            x, y = self._cell_center(agent.cell)
+            radius = 2.8
+            self.canvas.coords(
+                self.agent_dot_items[agent.agent_id], x-radius, y-radius, x+radius, y+radius
+            )
+
+    def _cancel_simulation_step_callback(self) -> None:
+        if self.step_callback_id is not None:
+            self.root.after_cancel(self.step_callback_id)
+            self.step_callback_id = None
+
+    def _cancel_animation_callback(self) -> None:
+        if self.animation_callback_id is not None:
+            self.root.after_cancel(self.animation_callback_id)
+            self.animation_callback_id = None
+
+    def _update_live_outputs(self) -> None:
+        state = self.simulation_state
+        if state is None:
+            return
+        result = calculate_simulation_result(state, self._live_seed)
+        self.last_result = result
+        if state.status == "running":
+            self.run_status_var.set("Running" if not self.is_paused else "Paused")
+        self.total_time_var.set(calculate_formatted_duration(result.total_time_seconds))
+        self.t50_var.set(calculate_formatted_duration(result.t50_seconds))
+        self.t90_var.set(calculate_formatted_duration(result.t90_seconds))
+        self.remaining_var.set(f"{result.remaining_count:,} people")
+        served = ", ".join(
+            f"{exit_id}: {count:,}" for exit_id, count in sorted(result.exited_by_exit.items())
+        )
+        self.exit_summary_var.set(f"{served} served · {result.queued_count} queued")
+        self.walker_average_var.set(
+            "Normal average exit: "
+            + calculate_formatted_duration(result.normal_average_exit_seconds)
+            + " · Slower average exit: "
+            + calculate_formatted_duration(result.slower_average_exit_seconds)
+        )
+        _normal_total, slower_total = calculate_slower_walker_settings(
+            len(state.agents),
+            int(self.slower_percentage_var.get()),
+            float(self.slower_fraction_var.get()),
+        )
+        self.walker_count_var.set(
+            f"Slower walkers: {slower_total:,} ({self.slower_percentage_var.get()}%) at "
+            f"{float(self.slower_fraction_var.get()):.2f}× · "
+            f"normal remaining {result.normal_remaining_count:,} · "
+            f"slower remaining {result.slower_remaining_count:,}"
+        )
+        self._update_chart(result.chart_samples, len(state.agents), state.simulation_time_seconds)
+
+    def _update_chart(
+        self,
+        samples: tuple[tuple[float, int], ...],
+        total_people: int,
+        current_time: float,
+        comparison_samples: tuple[tuple[float, int], ...] | None = None,
+    ) -> None:
+        primary_times = [sample[0] for sample in samples]
+        primary_remaining = [sample[1] for sample in samples]
+        self.chart_line.set_data(primary_times, primary_remaining)
+        comparison_line = getattr(self, "comparison_chart_line", None)
+        if comparison_line is not None:
+            comparison_line.remove()
+            self.comparison_chart_line = None
+        if comparison_samples is not None:
+            self.comparison_chart_line, = self.chart_axes.plot(
+                [sample[0] for sample in comparison_samples],
+                [sample[1] for sample in comparison_samples],
+                color="#e6a23c", linewidth=2, linestyle="--",
+            )
+        x_max, y_max = calculate_chart_view(total_people, current_time)
+        self.chart_axes.set_xlim(0, x_max)
+        self.chart_axes.set_ylim(0, y_max)
+        self.chart_canvas.draw_idle()
+
+    def _toggle_blocked_exit(self, exit_id: str) -> None:
+        if self.is_comparing:
+            return
+        exit_ids = {segment.exit_id for segment in self.plan.exits}
+        if exit_id not in exit_ids:
+            return
+        if exit_id in self.blocked_exit_ids:
+            self.blocked_exit_ids.remove(exit_id)
+        elif len(self.blocked_exit_ids) >= len(exit_ids) - 1:
+            self.run_status_var.set("At least one exit must remain open")
+            return
+        else:
+            self.blocked_exit_ids.add(exit_id)
+        if self.is_running and self.simulation_state is not None and self.simulation_parameters:
+            self.simulation_parameters = replace(
+                self.simulation_parameters,
+                blocked_exit_ids=tuple(sorted(self.blocked_exit_ids)),
+            )
+            recalculate_routes_after_exit_change(
+                self.simulation_state, self.plan, self.blocked_exit_ids
+            )
+            self._render_agent_dots()
+            self._snap_agent_dots_to_state()
+            self._update_live_outputs()
+        else:
+            self._clear_run_results()
+        self._draw_canvas_cells()
+        self._draw_exit_labels()
+        self._schedule_plan_refresh()
+
+    def _draw_canvas_cells(self) -> None:
+        for cell in self.cell_items:
+            self._draw_cell(cell)
+
+    def _start_comparison(self) -> None:
+        if self.is_running or not self.blocked_exit_ids:
+            return
+        parameters, errors = self._read_parameters()
+        if errors or parameters is None:
+            self.plan_status_var.set(errors[0] if errors else "Invalid simulation inputs")
+            return
+        plan = self._build_room_plan()
+        try:
+            placement, seed = calculate_random_placement(
+                plan, parameters.crowd_size, placement_mode=self._selected_placement_mode()
+            )
+        except ValueError as error:
+            self.plan_status_var.set(str(error))
+            return
+        self.is_comparing = True
+        self.compare_button.configure(state="disabled")
+        self._set_interaction_enabled(False)
+        self.run_status_var.set("Comparing scenarios…")
+        self.comparison_table.delete(*self.comparison_table.get_children())
+        all_open = replace(parameters, blocked_exit_ids=())
+        current_blocked = replace(parameters, blocked_exit_ids=tuple(sorted(self.blocked_exit_ids)))
+        thread = threading.Thread(
+            target=self._comparison_worker,
+            args=(
+                plan, all_open, current_blocked, placement, seed,
+                self._selected_placement_mode(),
+            ),
+            name="evacuation-comparison",
+            daemon=True,
+        )
+        thread.start()
+        self._poll_comparison_messages()
+
+    def _comparison_worker(
+        self, plan, all_open, blocked, placement, seed: int, placement_mode: str
+    ) -> None:
+        try:
+            open_result = run_simulation(
+                plan, all_open, seed, placement_mode, placement, allow_unreachable=True
+            )
+            blocked_result = run_simulation(
+                plan, blocked, seed, placement_mode, placement, allow_unreachable=True
+            )
+            self.compare_worker_messages.put(("result", (open_result, blocked_result)))
+        except Exception as error:
+            self.compare_worker_messages.put(("error", str(error)))
+
+    def _poll_comparison_messages(self) -> None:
+        try:
+            message_type, payload = self.compare_worker_messages.get_nowait()
+        except Empty:
+            self.comparison_poll_id = self.root.after(60, self._poll_comparison_messages)
+            return
+        self.comparison_poll_id = None
+        self.is_comparing = False
+        if message_type == "result":
+            open_result, blocked_result = payload
+            self._show_comparison(open_result, blocked_result)
+            self.last_result = open_result
+            self._show_result(open_result)
+        else:
+            self.run_status_var.set(f"Comparison error: {payload}")
         self._set_interaction_enabled(True)
         self._schedule_plan_refresh()
+
+    def _show_comparison(self, open_result: SimulationResult, blocked_result: SimulationResult) -> None:
+        self.comparison_table.delete(*self.comparison_table.get_children())
+        blocked_count = len(self.blocked_exit_ids)
+        for label, result, blocked_exits in (
+            ("All exits open", open_result, 0),
+            ("Selected blocked", blocked_result, blocked_count),
+        ):
+            self.comparison_table.insert(
+                "", "end", values=(
+                    label,
+                    len(self.plan.exits) - blocked_exits,
+                    blocked_exits,
+                    calculate_formatted_duration(result.total_time_seconds),
+                    calculate_formatted_duration(result.t50_seconds),
+                    calculate_formatted_duration(result.t90_seconds),
+                    result.remaining_count,
+                    result.status,
+                )
+            )
+        self._update_chart(
+            open_result.chart_samples,
+            self.crowd_size_var.get(),
+            max(open_result.simulation_time_seconds, blocked_result.simulation_time_seconds),
+            blocked_result.chart_samples,
+        )
 
     def _show_result(self, result: SimulationResult) -> None:
         """Render a completed or incomplete simulation summary."""
@@ -833,12 +1324,37 @@ class EvacuationApp:
         )
         self.exit_summary_var.set(f"{served} served · {result.queued_count} queued")
         self.seed_var.set(str(result.seed))
+        self.walker_average_var.set(
+            "Normal average exit: "
+            + calculate_formatted_duration(result.normal_average_exit_seconds)
+            + " · Slower average exit: "
+            + calculate_formatted_duration(result.slower_average_exit_seconds)
+        )
+        _normal_total, slower_total = calculate_slower_walker_settings(
+            self.crowd_size_var.get(),
+            int(self.slower_percentage_var.get()),
+            float(self.slower_fraction_var.get()),
+        )
+        self.walker_count_var.set(
+            f"Slower walkers: {slower_total:,} ({self.slower_percentage_var.get()}%) at "
+            f"{float(self.slower_fraction_var.get()):.2f}× · "
+            f"normal remaining {result.normal_remaining_count:,} · "
+            f"slower remaining {result.slower_remaining_count:,}"
+        )
 
     def _reset_results(self) -> None:
-        """Clear run output and remove the crowd preview without changing the plan."""
+        """Stop the active run and clear output without changing the plan."""
 
-        if self.is_running:
-            return
+        self._cancel_simulation_step_callback()
+        self._cancel_animation_callback()
+        self.is_running = False
+        self.is_paused = False
+        self.simulation_state = None
+        self.simulation_parameters = None
+        self.last_result = None
+        self._clear_agent_dots()
+        self._set_interaction_enabled(True)
+        self.pause_button.configure(text="Pause", state="disabled")
         self.preview_placement = ()
         self._draw_crowd_preview()
         self._clear_run_results()
@@ -859,15 +1375,20 @@ class EvacuationApp:
         self.cell_types = calculate_cell_types_from_plan(self.plan)
         self.has_plan_edits = False
         self.exit_group_signature = None
+        self.blocked_exit_ids.clear()
         self.exit_width_vars = {}
         self.exit_width_defaults = {}
         self.preview_placement = ()
         self.crowd_size_var.set(500)
         self.walking_speed_var.set(4.0)
         self.door_flow_var.set("24")
+        self.slower_percentage_var.set(0)
+        self.slower_fraction_var.set("1.00")
         self.crowd_size_label_var.set("500 people")
         self.walking_speed_label_var.set("4.0 ft/s")
+        self.slower_percentage_label_var.set("0%")
         self._sync_exit_width_controls()
+        self._clear_agent_dots()
         self._draw_canvas()
         self._clear_run_results()
         self._schedule_plan_refresh()
@@ -875,9 +1396,11 @@ class EvacuationApp:
     def _close_window(self) -> None:
         """Cancel pending UI polling and close the window."""
 
-        if self.poll_callback_id is not None:
-            self.root.after_cancel(self.poll_callback_id)
-            self.poll_callback_id = None
+        self._cancel_simulation_step_callback()
+        self._cancel_animation_callback()
+        if self.comparison_poll_id is not None:
+            self.root.after_cancel(self.comparison_poll_id)
+            self.comparison_poll_id = None
         if self.plan_refresh_callback_id is not None:
             self.root.after_cancel(self.plan_refresh_callback_id)
             self.plan_refresh_callback_id = None
