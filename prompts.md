@@ -1,17 +1,23 @@
 ## Request: Check whether `prompts.md` was updated
 
 - Asked: “did you add an entry to prompts.md?”
-- Changed: Added this entry, recording that I had omitted the prompt log during the prior request and corrected it now.
-- Worked: Yes; the log is now present. The prior `AGENTS.md` commit remains `f66d161`.
+- Changed: Added a log entry after noticing I had omitted the log during the prior request.
+- Worked: Yes; the entry was added and committed as `cadade5`.
 
-## Request: Identify desktop-port spec changes
+## Request: Desktop-port spec review
 
-- Asked: Read `spec.md` and `index.html`; list what the spec must change for a Python/Tkinter desktop app and what to add for Platform, the Tkinter floor-plan/animation canvas, and an embedded Matplotlib plot; ask any needed questions; do not build.
-- Changed: Read both files and prepared a spec review only; no app implementation changed.
-- Worked: Yes; the requested review is ready. No clarification is needed to list the changes; target OS and packaging preference would help make the Platform section precise.
+- Asked: “Read spec.md and index.html. Don't build anything. I'm porting this web app to a Python desktop app using Tkinter, started with python app.py. List what in the spec has to change for a desktop app, and what I should add: a Platform section, the Tkinter canvas for the floor plan and animation, and an embedded matplotlib plot. Ask me anything you need answered first.”
+- Changed: Read both files and provided a spec review only; no app or spec implementation changed.
+- Worked: Yes; the review was provided. Target operating systems and source-versus-packaged distribution would help make the Platform section precise.
 
 ## Request: Repeat desktop-port spec review
 
-- Asked: Read `spec.md` and `index.html`; list required spec changes for a Python/Tkinter desktop port, including Platform, Tkinter canvas, and embedded Matplotlib sections; ask needed questions; do not build.
-- Changed: Re-reviewed the existing spec and HTML prototype; no app or spec implementation changed.
-- Worked: Yes; the spec review is provided. Target operating systems and source-versus-packaged distribution remain useful details for a precise Platform section.
+- Asked: “Read spec.md and index.html. Don't build anything. I'm porting this web app to a Python desktop app using Tkinter, started with python app.py. List what in the spec has to change for a desktop app, and what I should add: a Platform section, the Tkinter canvas for the floor plan and animation, and an embedded matplotlib plot. Ask me anything you need answered first.”
+- Changed: Re-read both files and provided the same spec review; no app or spec implementation changed.
+- Worked: Yes; the review was provided. Target operating systems and source-versus-packaged distribution would help make the Platform section precise.
+
+## Request: Ask why the request was missing
+
+- Asked: “so it's not in prompts.md. Why is that?”
+- Changed: Verified the file and Git history, then replaced summary descriptions of the desktop-port requests with their exact wording.
+- Worked: Yes; the exact prompts are now recorded in `prompts.md`.
