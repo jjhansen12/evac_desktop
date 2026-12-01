@@ -102,3 +102,10 @@
 
 - Changed: Added the Tkinter 1-ft floor-plan editor and tools, exit grouping/width controls, crowd-region placement, crowd preview, field/plan validation, Start readiness checks, and load-example confirmation. Kept live animation and plotting out of this stage.
 - Worked: Stage 2 implementation is in place. Tests were not run.
+
+## Request 16
+
+> commit these changes
+
+- Changed: Verified the stage-two editor and placement work was already committed as `d51fc89`; no additional source changes were needed.
+- Worked: Yes; the requested changes are committed.
