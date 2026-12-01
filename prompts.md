@@ -60,3 +60,10 @@
 
 - Changed: Reviewed the prototype's simulation step, per-agent drawing, and density calculation; researched Tkinter event-loop guidance; prepared performance options only, with no app or spec changes.
 - Worked: Yes; performance ranges and implementation choices are provided, with hardware-dependent limits stated.
+
+## Request 10
+
+> Don't build anything. Suggest how to structure the code so the simulation calculations are separate from the Tkinter interface, so validation cases can run without opening a window.
+
+- Changed: Prepared a code-structure recommendation only; no source code or tests were added.
+- Worked: Yes; the recommendation explains how to run validation cases without creating a Tk root.
