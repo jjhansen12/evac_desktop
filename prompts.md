@@ -137,3 +137,10 @@
 
 - Changed: Removed saving/loading floor plans from Out of scope and added the Save and Open feature to `spec.md`, including JSON contents and safe error handling for missing, unreadable, malformed, or invalid files. No app code was built.
 - Worked: Yes; the spec now documents the requested feature and preserves the current plan/settings when opening fails.
+
+## Request 21
+
+> commit these changes
+
+- Changed: Verified the spec update was already committed as `359cd08`; added this confirmation request to the prompt log.
+- Worked: Yes; the requested spec changes are committed.
