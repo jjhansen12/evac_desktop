@@ -74,3 +74,10 @@
 
 - Changed: Verified the `spec.md` update was already committed as `b4a2c20`; no additional spec changes were needed.
 - Worked: Yes; the requested changes are committed.
+
+## Request 12
+
+> Read spec.md. Don't write any code. Suggest how to build the desktop app in 3 or 4 stages, starting with the simulation functions and a minimal window. For each stage, tell me what will be built and what I should check.
+
+- Changed: Read `spec.md` and prepared a four-stage implementation plan only; no source code was written.
+- Worked: Yes; each stage includes build scope and checks.
