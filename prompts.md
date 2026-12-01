@@ -151,3 +151,10 @@
 
 - Changed: Added a Parameter sweep subsection to `spec.md` describing selected-exit width ranges, fixed conditions across runs, evacuation-time plotting, and the Matplotlib navigation toolbar. No app code was built.
 - Worked: Yes; the requested feature is specified.
+
+## Request 23
+
+> commit these changes
+
+- Changed: Verified the parameter-sweep spec update was already committed as `55616d6`; added this confirmation request to the prompt log.
+- Worked: Yes; the requested spec changes are committed.
