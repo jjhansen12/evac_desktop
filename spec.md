@@ -264,13 +264,23 @@ blank until they have been measured.
 - Stairs and multiple floors.
 - Fire, smoke, or panic behavior.
 - 3D view.
-- Saving or loading custom floor plans.
 - Per-exit door-flow settings.
 - Building-code and life-safety compliance determinations.
 - Agent-level collision avoidance or individual person-to-person spacing.
 - Scenario comparison, sensitivity analysis, and PDF/CSV reporting.
 
 ## Features
+### Save and Open
+- Add a File menu with Save and Open commands.
+- Save the floor plan and its settings to a JSON file, including room geometry,
+  exit widths, crowd regions, placement mode, and simulation input values.
+- Open a previously saved JSON file and restore its floor plan and settings.
+- If the selected file is missing, unreadable, malformed, or contains invalid
+  or unsupported data, show a clear error message and leave the current floor
+  plan and settings unchanged.
+- Validate the complete file before applying any of its contents so a failed
+  open cannot leave the app in a partially loaded state.
+
 ### Slower walkers
 - Add a Slower walkers slider to the Simulation Inputs card, with a range of
   0 to 100 percent, 1-percentage-point steps, and a default of 0%.

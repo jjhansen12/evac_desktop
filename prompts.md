@@ -130,3 +130,10 @@
 
 - Changed: Ran validation cases 1–4 against the headless calculations using deterministic seed `20261130`, including per-step conservation, bounds, monotonicity, and throughput checks. No source or spec content changed.
 - Worked: Yes; every specified value, comparison, and property check passed. The Tkinter GUI was not manually exercised.
+
+## Request 20
+
+> Edit spec.md. Remove "Saving floor plans" from Out of scope. Add a Features section listing the features added in the desktop version, starting with Save and Open: a File menu that saves the floor plan and settings to a JSON file and opens it again. Say what the app does if the file is missing or invalid. Only edit spec.md. Don't build anything.
+
+- Changed: Removed saving/loading floor plans from Out of scope and added the Save and Open feature to `spec.md`, including JSON contents and safe error handling for missing, unreadable, malformed, or invalid files. No app code was built.
+- Worked: Yes; the spec now documents the requested feature and preserves the current plan/settings when opening fails.
