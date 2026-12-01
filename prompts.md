@@ -172,3 +172,10 @@
 
 - Changed: Added exit selection and min/max/step controls, named sweep-range and headless sweep functions using the same seeded crowd placement for every width, background execution, and evacuation-time plotting in the embedded Matplotlib chart with its navigation toolbar.
 - Worked: Python syntax compilation and `git diff --check` passed. The sweep was not manually run in the GUI.
+
+## Request 26
+
+> Write a short README.md that says what this app does, which packages to install, and the command that starts it. quickly please then commit
+
+- Changed: Added a short `README.md` describing the evacuation simulator, Python/Tkinter and NumPy/Matplotlib requirements, package installation command, and `python app.py` launch command.
+- Worked: Yes; the requested README is in place.
