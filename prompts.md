@@ -116,3 +116,17 @@
 
 - Changed: Added fixed-step live simulation with animated Tkinter canvas agents, pause/resume/reset, live Matplotlib remaining-crowd plot and metrics, slower-walker settings and results, click-to-block exits with rerouting, and same-placement open-vs-blocked comparison. Kept calculations in named functions in `simulation.py`. Left `index.html` untouched.
 - Worked: Yes; Python syntax compilation and `git diff --check` passed. Interactive GUI behavior was not manually exercised.
+
+## Request 18
+
+> are these commited?
+
+- Changed: Confirmed the stage 3–4 implementation was committed as `c6917f6`; no source files changed.
+- Worked: Yes; verified the commit.
+
+## Request 19
+
+> awesome. now Run all of the validation cases in spec.md against the app's calculations and report a table of expected versus actual values.
+
+- Changed: Ran validation cases 1–4 against the headless calculations using deterministic seed `20261130`, including per-step conservation, bounds, monotonicity, and throughput checks. No source or spec content changed.
+- Worked: Yes; every specified value, comparison, and property check passed. The Tkinter GUI was not manually exercised.
