@@ -95,3 +95,10 @@
 
 - Changed: Verified the stage-one implementation was already committed as `453fa85`; no additional source changes were needed.
 - Worked: Yes; the requested app and simulation files are committed.
+
+## Request 15
+
+> now build stage 2 only. Use index.html as a reference for how the app should behave. Put all calculations in clearly named functions.
+
+- Changed: Added the Tkinter 1-ft floor-plan editor and tools, exit grouping/width controls, crowd-region placement, crowd preview, field/plan validation, Start readiness checks, and load-example confirmation. Kept live animation and plotting out of this stage.
+- Worked: Stage 2 implementation is in place. Tests were not run.

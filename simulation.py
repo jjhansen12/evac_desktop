@@ -48,6 +48,7 @@ class RoomPlan:
     walls: frozenset[Cell]
     obstacles: frozenset[Cell]
     exits: tuple[ExitSegment, ...]
+    crowd_region: frozenset[Cell] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -58,6 +59,7 @@ class SimulationParameters:
     walking_speed_ft_s: float = 4.0
     door_flow_people_min_ft: float = 24.0
     exit_width_ft: float = 6.0
+    exit_widths_ft: tuple[tuple[str, float], ...] = ()
     step_seconds: float = SIMULATION_STEP_SECONDS
     max_duration_seconds: float = MAX_SIMULATION_SECONDS
 
@@ -135,6 +137,123 @@ def calculate_exit_width_from_cells(cells: Iterable[Cell]) -> int:
     return 0
 
 
+def calculate_exit_groups(exit_cells: Iterable[Cell]) -> tuple[tuple[Cell, ...], ...]:
+    """Group cardinally connected exit cells into deterministically ordered exits."""
+
+    remaining = set(exit_cells)
+    groups: list[tuple[Cell, ...]] = []
+    while remaining:
+        first = min(remaining, key=lambda cell: (cell.y, cell.x))
+        remaining.remove(first)
+        pending = [first]
+        group = {first}
+        while pending:
+            current = pending.pop()
+            for neighbor in calculate_neighbor_cells(current):
+                if neighbor in remaining:
+                    remaining.remove(neighbor)
+                    group.add(neighbor)
+                    pending.append(neighbor)
+        groups.append(tuple(sorted(group, key=lambda cell: (cell.y, cell.x))))
+    groups.sort(key=lambda group: (min(cell.y for cell in group), min(cell.x for cell in group)))
+    return tuple(groups)
+
+
+def calculate_cell_types_from_plan(plan: RoomPlan) -> dict[Cell, str]:
+    """Convert model geometry into editable wall/exit/obstacle/region cell types."""
+
+    cell_types = {Cell(x, y): "empty" for y in range(plan.height_ft) for x in range(plan.width_ft)}
+    for cell in plan.walls:
+        cell_types[cell] = "wall"
+    for cell in plan.obstacles:
+        cell_types[cell] = "obstacle"
+    for exit_segment in plan.exits:
+        for cell in exit_segment.cells:
+            cell_types[cell] = "exit"
+    for cell in plan.crowd_region:
+        if cell_types.get(cell) == "empty":
+            cell_types[cell] = "region"
+    return cell_types
+
+
+def calculate_room_plan_from_cell_types(
+    width_ft: int,
+    height_ft: int,
+    cell_types: dict[Cell, str],
+    exit_widths_ft: dict[str, float] | None = None,
+) -> RoomPlan:
+    """Build a simulation plan from the editor's typed grid cells."""
+
+    walls = frozenset(cell for cell, kind in cell_types.items() if kind == "wall")
+    obstacles = frozenset(cell for cell, kind in cell_types.items() if kind == "obstacle")
+    crowd_region = frozenset(cell for cell, kind in cell_types.items() if kind == "region")
+    exit_groups = calculate_exit_groups(
+        cell for cell, kind in cell_types.items() if kind == "exit"
+    )
+    width_overrides = exit_widths_ft or {}
+    exits = tuple(
+        ExitSegment(
+            f"Exit {index + 1}",
+            group,
+            float(width_overrides.get(f"Exit {index + 1}", calculate_exit_width_from_cells(group))),
+        )
+        for index, group in enumerate(exit_groups)
+    )
+    return RoomPlan(width_ft, height_ft, walls, obstacles, exits, crowd_region)
+
+
+def calculate_next_cell_type(
+    current_type: str,
+    active_tool: str,
+    cell: Cell,
+    width_ft: int,
+    height_ft: int,
+) -> str | None:
+    """Return an allowed editor cell type, or None when the edit conflicts."""
+
+    tool_types = {
+        "Wall": "wall",
+        "Exit": "exit",
+        "Obstacle": "obstacle",
+        "Crowd Region": "region",
+    }
+    if active_tool == "Erase":
+        return "empty" if current_type != "empty" else None
+    next_type = tool_types.get(active_tool)
+    if next_type is None:
+        return None
+    is_boundary = (
+        cell.x == 0 or cell.y == 0
+        or cell.x == width_ft - 1 or cell.y == height_ft - 1
+    )
+    if next_type == "exit" and not is_boundary:
+        return None
+    if next_type == "wall" and current_type == "exit":
+        return None
+    if current_type == next_type:
+        return None
+    if next_type == "exit":
+        return next_type if current_type in {"empty", "wall"} else None
+    return next_type if current_type == "empty" else None
+
+
+def calculate_cell_from_canvas_coordinates(
+    canvas_x: float,
+    canvas_y: float,
+    cell_size_px: int,
+    width_ft: int,
+    height_ft: int,
+) -> Cell | None:
+    """Map canvas pixel coordinates to an in-bounds 1-ft grid cell."""
+
+    if cell_size_px <= 0 or canvas_x < 0 or canvas_y < 0:
+        return None
+    cell = Cell(int(canvas_x // cell_size_px), int(canvas_y // cell_size_px))
+    if cell.x >= width_ft or cell.y >= height_ft:
+        return None
+    return cell
+
+
 def create_example_plan() -> RoomPlan:
     """Create the reference HTML example: 60x40 room, door, and seat blocks."""
 
@@ -205,6 +324,16 @@ def validate_simulation_parameters(parameters: SimulationParameters) -> list[str
         error = calculate_number_validation_error(value, minimum, maximum, step, label)
         if error:
             errors.append(error)
+    for exit_id, exit_width in parameters.exit_widths_ft:
+        error = calculate_number_validation_error(
+            exit_width,
+            3,
+            20,
+            1,
+            f"{exit_id} width",
+        )
+        if error:
+            errors.append(error)
     if not math.isfinite(parameters.step_seconds) or parameters.step_seconds <= 0:
         errors.append("Simulation step must be a positive finite number.")
     if not math.isfinite(parameters.max_duration_seconds) or parameters.max_duration_seconds <= 0:
@@ -234,6 +363,7 @@ def validate_room_plan(plan: RoomPlan) -> list[str]:
     if not plan.exits:
         errors.append("Add at least one exit.")
 
+    perimeter_cells = calculate_perimeter_cells(plan.width_ft, plan.height_ft)
     seen_exit_cells: set[Cell] = set()
     for exit_segment in plan.exits:
         cells = exit_segment.cells
@@ -248,7 +378,7 @@ def validate_room_plan(plan: RoomPlan) -> list[str]:
         if any(cell not in all_cells for cell in cells):
             errors.append(f"{exit_segment.exit_id} is outside the room.")
             continue
-        if any(cell not in calculate_perimeter_cells(plan.width_ft, plan.height_ft) for cell in cells):
+        if any(cell not in perimeter_cells for cell in cells):
             errors.append(f"{exit_segment.exit_id} must be on the room boundary.")
         if any(cell in plan.walls or cell in plan.obstacles for cell in cells):
             errors.append(f"{exit_segment.exit_id} is blocked by a wall or obstacle.")
@@ -264,14 +394,31 @@ def validate_room_plan(plan: RoomPlan) -> list[str]:
             contiguous = False
         if not contiguous:
             errors.append(f"{exit_segment.exit_id} must be contiguous.")
+        interior_neighbors = {
+            Cell(cell.x, 1) if cell.y == 0 else
+            Cell(cell.x, plan.height_ft - 2) if cell.y == plan.height_ft - 1 else
+            Cell(1, cell.y) if cell.x == 0 else
+            Cell(plan.width_ft - 2, cell.y)
+            for cell in cells
+        }
+        if not any(
+            neighbor in all_cells
+            and neighbor not in plan.walls
+            and neighbor not in plan.obstacles
+            for neighbor in interior_neighbors
+        ):
+            errors.append(f"{exit_segment.exit_id} has no open room-side route.")
 
     if plan.obstacles & seen_exit_cells:
         errors.append("Exits and obstacles cannot occupy the same cell.")
     return errors
 
 
-def calculate_open_placement_cells(plan: RoomPlan) -> tuple[Cell, ...]:
-    """Return row-major open cells where occupants may be placed."""
+def calculate_open_placement_cells(
+    plan: RoomPlan,
+    placement_mode: str = "whole",
+) -> tuple[Cell, ...]:
+    """Return row-major open cells for whole-room or drawn-region placement."""
 
     exit_cells = {cell for exit_segment in plan.exits for cell in exit_segment.cells}
     return tuple(
@@ -281,6 +428,7 @@ def calculate_open_placement_cells(plan: RoomPlan) -> tuple[Cell, ...]:
         if Cell(x, y) not in plan.walls
         and Cell(x, y) not in plan.obstacles
         and Cell(x, y) not in exit_cells
+        and (placement_mode == "whole" or Cell(x, y) in plan.crowd_region)
     )
 
 
@@ -288,10 +436,13 @@ def calculate_random_placement(
     plan: RoomPlan,
     crowd_size: int,
     seed: int | None = None,
+    placement_mode: str = "whole",
 ) -> tuple[tuple[Cell, ...], int]:
     """Choose a fresh, nonoverlapping crowd placement and return it with its seed."""
 
-    available_cells = calculate_open_placement_cells(plan)
+    available_cells = calculate_open_placement_cells(plan, placement_mode)
+    if placement_mode == "region" and not plan.crowd_region:
+        raise ValueError("Draw a crowd region with open space first.")
     if len(available_cells) < crowd_size:
         raise ValueError(f"Not enough open space to place {crowd_size} people.")
     seed_used = random.SystemRandom().getrandbits(64) if seed is None else seed
@@ -352,6 +503,7 @@ def validate_simulation_start(
     plan: RoomPlan,
     parameters: SimulationParameters,
     placement: Iterable[Cell],
+    placement_mode: str = "whole",
 ) -> list[str]:
     """Check that a proposed run has valid settings, geometry, space, and routes."""
 
@@ -361,7 +513,11 @@ def validate_simulation_start(
         errors.append(f"Placement must contain exactly {parameters.crowd_size} people.")
     if len(set(placement_cells)) != len(placement_cells):
         errors.append("People cannot occupy the same cell.")
-    available_cells = set(calculate_open_placement_cells(plan))
+    if placement_mode not in {"whole", "region"}:
+        errors.append("Choose a valid crowd placement mode.")
+    if placement_mode == "region" and not plan.crowd_region:
+        errors.append("Draw a crowd region with open space first.")
+    available_cells = set(calculate_open_placement_cells(plan, placement_mode))
     if any(cell not in available_cells for cell in placement_cells):
         errors.append("People must be placed in open, traversable room cells.")
     if len(available_cells) < parameters.crowd_size:
@@ -372,6 +528,29 @@ def validate_simulation_start(
         unreachable_count = sum(cell not in route_distances for cell in placement_cells)
         if unreachable_count:
             errors.append(f"{unreachable_count} people cannot reach an open exit.")
+    return errors
+
+
+def validate_simulation_setup(
+    plan: RoomPlan,
+    parameters: SimulationParameters,
+    placement_mode: str = "whole",
+) -> list[str]:
+    """Check whether a fresh placement can be made and every candidate can reach an exit."""
+
+    errors = validate_simulation_parameters(parameters) + validate_room_plan(plan)
+    if placement_mode not in {"whole", "region"}:
+        errors.append("Choose a valid crowd placement mode.")
+    if placement_mode == "region" and not plan.crowd_region:
+        errors.append("Draw a crowd region with open space first.")
+    candidate_cells = calculate_open_placement_cells(plan, placement_mode)
+    if len(candidate_cells) < parameters.crowd_size:
+        errors.append(f"Not enough open space to place {parameters.crowd_size} people.")
+    if not errors:
+        route_distances, _ = calculate_route_map(plan)
+        unreachable_count = sum(cell not in route_distances for cell in candidate_cells)
+        if unreachable_count:
+            errors.append(f"{unreachable_count} open cells have no route to an exit.")
     return errors
 
 
@@ -433,6 +612,15 @@ def calculate_door_capacity_people_per_second(
     """Convert per-foot door flow and exit width to people per second."""
 
     return door_flow_people_min_ft * exit_width_ft / 60.0
+
+
+def calculate_exit_width_for_parameters(
+    parameters: SimulationParameters,
+    exit_segment: ExitSegment,
+) -> float:
+    """Get an exit's validated user width, falling back to the run default."""
+
+    return dict(parameters.exit_widths_ft).get(exit_segment.exit_id, parameters.exit_width_ft)
 
 
 def calculate_door_service_allowance(
@@ -526,7 +714,7 @@ def advance_simulation_step(
     for exit_segment in plan.exits:
         allowance, credit = calculate_door_service_allowance(
             parameters.door_flow_people_min_ft,
-            parameters.exit_width_ft,
+            calculate_exit_width_for_parameters(parameters, exit_segment),
             parameters.step_seconds,
             state.door_credits[exit_segment.exit_id],
         )
@@ -612,6 +800,7 @@ def run_simulation(
     plan: RoomPlan,
     parameters: SimulationParameters,
     seed: int | None = None,
+    placement_mode: str = "whole",
 ) -> SimulationResult:
     """Run a complete headless simulation and return its final summary."""
 
@@ -619,8 +808,13 @@ def run_simulation(
     if errors:
         raise ValueError("\n".join(errors))
 
-    placement, seed_used = calculate_random_placement(plan, parameters.crowd_size, seed)
-    start_errors = validate_simulation_start(plan, parameters, placement)
+    placement, seed_used = calculate_random_placement(
+        plan,
+        parameters.crowd_size,
+        seed,
+        placement_mode,
+    )
+    start_errors = validate_simulation_start(plan, parameters, placement, placement_mode)
     if start_errors:
         raise ValueError("\n".join(start_errors))
 
